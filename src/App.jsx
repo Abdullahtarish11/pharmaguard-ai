@@ -16,7 +16,7 @@ import Reports from './pages/Reports.jsx';
 import Agent from './pages/Agent.jsx';
 import './styles.css';
 
-function NavLinks({ session, pathname, onNavigate }) {
+function NavLinks({ session, role, pathname, onNavigate }) {
   if (!session) {
     return (
       <>
@@ -34,10 +34,10 @@ function NavLinks({ session, pathname, onNavigate }) {
         >
           تهيئة المالك
         </Link>
-        <Link className="btn btn-ghost" to="/login" onClick={onNavigate}>
+        <Link className="btn btn-ghost btn-sm" to="/login" onClick={onNavigate}>
           تسجيل الدخول
         </Link>
-        <Link className="btn btn-primary" to="/register" onClick={onNavigate}>
+        <Link className="btn btn-primary btn-sm" to="/register" onClick={onNavigate}>
           إنشاء حساب
         </Link>
       </>
@@ -65,7 +65,7 @@ function NavLinks({ session, pathname, onNavigate }) {
         to="/app/movements"
         onClick={onNavigate}
       >
-        الحركات
+        الصرف والحركات
       </Link>
       <Link
         className={pathname === '/app/alerts' ? 'nav-link active' : 'nav-link'}
@@ -87,16 +87,36 @@ function NavLinks({ session, pathname, onNavigate }) {
         onClick={onNavigate}
       >
         <span className="dot-live" />
-        الوكلاء (حي)
+        سلامة الأدوية
       </Link>
-      <Link
-        className={pathname === '/app/diagnostics' ? 'nav-link active' : 'nav-link'}
-        to="/app/diagnostics"
-        onClick={onNavigate}
-      >
-        تشخيص الربط
-      </Link>
+      {role === 'owner' && (
+        <Link
+          className={pathname === '/app/diagnostics' ? 'nav-link active' : 'nav-link'}
+          to="/app/diagnostics"
+          onClick={onNavigate}
+        >
+          تشخيص الربط
+        </Link>
+      )}
     </>
+  );
+}
+
+function BrandMark() {
+  const [imgFailed, setImgFailed] = useState(false);
+  return (
+    <span className="brand-mark">
+      {imgFailed ? (
+        <span aria-hidden="true">PG</span>
+      ) : (
+        <img
+          className="brand-logo"
+          src="/assets/aistudio/IMG-20261121-WA0000_ff2dfbd8.jpg"
+          alt="شعار PharmaGuard AI"
+          onError={() => setImgFailed(true)}
+        />
+      )}
+    </span>
   );
 }
 
@@ -133,16 +153,10 @@ function Header() {
       <header className="site-header">
         <div className="site-header-inner">
           <Link className="brand" to={session ? '/app' : '/'}>
-            <span className="brand-mark">
-              <img
-                className="brand-logo"
-                src="/assets/aistudio/IMG-20261121-WA0000_ff2dfbd8.jpg"
-                alt="شعار PharmaGuard AI"
-              />
-            </span>
+            <BrandMark />
             <div className="brand-text">
               <strong>PharmaGuard AI</strong>
-              <span className="brand-sub">إدارة صيدلية محمية</span>
+              <span className="brand-sub">منصة سلامة الأدوية وإدارة الصيدلية</span>
             </div>
           </Link>
 
@@ -166,7 +180,7 @@ function Header() {
           </div>
 
           <nav className="site-nav site-nav-desktop" aria-label="التنقل الرئيسي">
-            <NavLinks session={session} pathname={location.pathname} />
+            <NavLinks session={session} role={role} pathname={location.pathname} />
             {session && (
               <div className="nav-actions-cluster">
                 <span className="user-chip">
@@ -196,16 +210,10 @@ function Header() {
           >
             <div className="mobile-drawer-head">
               <Link className="brand" to={session ? '/app' : '/'} onClick={closeMenu}>
-                <span className="brand-mark">
-                  <img
-                    className="brand-logo"
-                    src="/assets/aistudio/IMG-20261121-WA0000_ff2dfbd8.jpg"
-                    alt="شعار PharmaGuard AI"
-                  />
-                </span>
+                <BrandMark />
                 <div className="brand-text">
                   <strong>PharmaGuard AI</strong>
-                  <span className="brand-sub">إدارة صيدلية محمية</span>
+                  <span className="brand-sub">منصة سلامة الأدوية</span>
                 </div>
               </Link>
               <button
@@ -228,7 +236,7 @@ function Header() {
             )}
 
             <nav className="mobile-drawer-nav" aria-label="قائمة الجوال">
-              <NavLinks session={session} pathname={location.pathname} onNavigate={closeMenu} />
+              <NavLinks session={session} role={role} pathname={location.pathname} onNavigate={closeMenu} />
             </nav>
 
             <div className="mobile-drawer-footer">
@@ -283,7 +291,7 @@ function MobileBottomNav() {
     },
     {
       to: '/app/movements',
-      label: 'الحركات',
+      label: 'الصرف',
       icon: (
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
           <path d="M7 17 17 7M7 7h10v10" />
@@ -302,12 +310,11 @@ function MobileBottomNav() {
     },
     {
       to: '/app/agent',
-      label: 'الوكلاء',
+      label: 'السلامة',
       icon: (
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" aria-hidden="true">
-          <path d="M12 2a4 4 0 0 1 4 4v2h2a3 3 0 0 1 3 3v5a4 4 0 0 1-4 4H7a4 4 0 0 1-4-4v-5a3 3 0 0 1 3-3h2V6a4 4 0 0 1 4-4Z" />
-          <circle cx="9.5" cy="13.5" r="1" />
-          <circle cx="14.5" cy="13.5" r="1" />
+          <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10Z" />
+          <path d="m9 12 2 2 4-4" />
         </svg>
       ),
     },
@@ -341,79 +348,82 @@ function RequireAuth({ children }) {
 
 function AppLayout() {
   const { session } = useApp();
+  const location = useLocation();
 
   return (
     <div className={`app-shell${session ? ' has-bottom-nav' : ''}`}>
       <Header />
       <main className="app-main">
-        <Routes>
-          <Route path="/" element={<Landing />} />
-          <Route path="/login" element={<Login />} />
-          <Route path="/register" element={<Register />} />
-          <Route path="/setup" element={<Setup />} />
-          <Route
-            path="/app"
-            element={
-              <RequireAuth>
-                <Dashboard />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/app/inventory"
-            element={
-              <RequireAuth>
-                <Inventory />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/app/movements"
-            element={
-              <RequireAuth>
-                <Movements />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/app/alerts"
-            element={
-              <RequireAuth>
-                <Alerts />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/app/reports"
-            element={
-              <RequireAuth>
-                <Reports />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/app/agent"
-            element={
-              <RequireAuth>
-                <Agent />
-              </RequireAuth>
-            }
-          />
-          <Route
-            path="/app/diagnostics"
-            element={
-              <RequireAuth>
-                <Diagnostics />
-              </RequireAuth>
-            }
-          />
-          <Route path="*" element={<Navigate to="/" replace />} />
-        </Routes>
+        <div key={location.pathname} className="page-transition">
+          <Routes location={location}>
+            <Route path="/" element={<Landing />} />
+            <Route path="/login" element={<Login />} />
+            <Route path="/register" element={<Register />} />
+            <Route path="/setup" element={<Setup />} />
+            <Route
+              path="/app"
+              element={
+                <RequireAuth>
+                  <Dashboard />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/app/inventory"
+              element={
+                <RequireAuth>
+                  <Inventory />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/app/movements"
+              element={
+                <RequireAuth>
+                  <Movements />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/app/alerts"
+              element={
+                <RequireAuth>
+                  <Alerts />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/app/reports"
+              element={
+                <RequireAuth>
+                  <Reports />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/app/agent"
+              element={
+                <RequireAuth>
+                  <Agent />
+                </RequireAuth>
+              }
+            />
+            <Route
+              path="/app/diagnostics"
+              element={
+                <RequireAuth>
+                  <Diagnostics />
+                </RequireAuth>
+              }
+            />
+            <Route path="*" element={<Navigate to="/" replace />} />
+          </Routes>
+        </div>
       </main>
       <OfflineIndicator />
       <footer className="site-footer">
-        <span>PharmaGuard AI — إدارة صيدلية ذكية محمية</span>
-        <span className="muted">لا بيانات تجريبية؛ كل الأرقام من جداول مشروعك في Supabase.</span>
+        <span>PharmaGuard AI — منصة ذكية لسلامة الأدوية وإدارة الصيدلية</span>
+        <span className="muted">جميع البيانات حقيقية ومربوطة مباشرة بقاعدة البيانات والمصادر الطبية الرسمية.</span>
       </footer>
       <MobileBottomNav />
     </div>

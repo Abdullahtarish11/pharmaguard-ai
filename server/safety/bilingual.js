@@ -214,7 +214,128 @@ const NOISE_WORDS = new Set([
 ]);
 
 function stripArabicAl(word) {
-  return word.startsWith('ال') && word.length > 4 ? word.slice(2) : word;
+  return word.startsWith('ال') && word.length > 3 ? word.slice(2) : word;
+}
+
+/**
+ * تطبيع النص العربي لتوحيد الألف والتاء المربوطة والياء وإزالة التشكيل.
+ */
+export function normalizeArabicText(text) {
+  return String(text ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[\u064B-\u065F\u0670\u0640]/g, '')
+    .replace(/[أإآٱ]/g, 'ا')
+    .replace(/ى/g, 'ي')
+    .replace(/ة/g, 'ه')
+    .replace(/\s+/g, ' ');
+}
+
+function boundedEditDistance(a, b, maxDist = 2) {
+  const m = a.length;
+  const n = b.length;
+  if (Math.abs(m - n) > maxDist) return maxDist + 1;
+  const prev = new Array(n + 1);
+  const curr = new Array(n + 1);
+  for (let j = 0; j <= n; j += 1) prev[j] = j;
+  for (let i = 1; i <= m; i += 1) {
+    curr[0] = i;
+    let rowMin = curr[0];
+    for (let j = 1; j <= n; j += 1) {
+      const cost = a[i - 1] === b[j - 1] ? 0 : 1;
+      curr[j] = Math.min(prev[j] + 1, curr[j - 1] + 1, prev[j - 1] + cost);
+      if (curr[j] < rowMin) rowMin = curr[j];
+    }
+    if (rowMin > maxDist) return maxDist + 1;
+    for (let j = 0; j <= n; j += 1) prev[j] = curr[j];
+  }
+  return prev[n];
+}
+
+const NORMALIZED_ARABIC_ENTRIES = Object.freeze(
+  Object.entries(ARABIC_TO_INN).map(([arabicTerm, inn]) => ({
+    arabicTerm,
+    normalizedArabic: normalizeArabicText(arabicTerm),
+    strippedArabic: stripArabicAl(normalizeArabicText(arabicTerm)),
+    inn,
+    normalizedInn: inn.toLowerCase(),
+  })),
+);
+
+/**
+ * يبحث جزئيًا في القاموس الطبي الثنائي (العربي ↔ العلمي INN) مع تحمل اختلافات الإملاء والألف واللام.
+ * لا يختلق أي دواء غير موجود فعليًا في القاموس المعتمد.
+ */
+export function matchArabicDrugTerms(rawQuery, limit = 10) {
+  const query = String(rawQuery ?? '').trim();
+  if (!query) return [];
+
+  const normQuery = normalizeArabicText(query);
+  const strippedQuery = stripArabicAl(normQuery);
+  const isArabicQuery = /[\u0600-\u06FF]/.test(normQuery);
+  const byInn = new Map();
+
+  for (const entry of NORMALIZED_ARABIC_ENTRIES) {
+    let score = 0;
+
+    if (isArabicQuery) {
+      if (entry.normalizedArabic === normQuery || entry.strippedArabic === strippedQuery) {
+        score = 100;
+      } else if (
+        entry.normalizedArabic.startsWith(normQuery) ||
+        entry.strippedArabic.startsWith(strippedQuery)
+      ) {
+        score = 85;
+      } else if (
+        strippedQuery.length >= 2 &&
+        (entry.normalizedArabic.includes(strippedQuery) || entry.strippedArabic.includes(strippedQuery))
+      ) {
+        score = 65;
+      } else if (strippedQuery.length >= 4) {
+        const prefix = entry.strippedArabic.slice(0, Math.min(entry.strippedArabic.length, strippedQuery.length + 1));
+        const distFull = boundedEditDistance(strippedQuery, entry.strippedArabic, 2);
+        const distPrefix = boundedEditDistance(strippedQuery, prefix, 1);
+        if (distFull <= 2) score = 55 - distFull * 8;
+        else if (distPrefix <= 1) score = 50;
+      }
+    } else {
+      const qLower = normQuery;
+      if (entry.normalizedInn === qLower) {
+        score = 100;
+      } else if (entry.normalizedInn.startsWith(qLower)) {
+        score = 80;
+      } else if (qLower.length >= 2 && entry.normalizedInn.includes(qLower)) {
+        score = 60;
+      } else if (qLower.length >= 4) {
+        const dist = boundedEditDistance(qLower, entry.normalizedInn, 2);
+        if (dist <= 2) score = 48 - dist * 8;
+      }
+    }
+
+    if (score <= 0) continue;
+
+    const existing = byInn.get(entry.inn);
+    if (!existing) {
+      byInn.set(entry.inn, {
+        inn: entry.inn,
+        arabicTerms: [entry.arabicTerm],
+        primaryArabic: entry.arabicTerm,
+        score,
+      });
+    } else {
+      if (!existing.arabicTerms.includes(entry.arabicTerm)) {
+        existing.arabicTerms.push(entry.arabicTerm);
+      }
+      if (score > existing.score) {
+        existing.score = score;
+        existing.primaryArabic = entry.arabicTerm;
+      }
+    }
+  }
+
+  return Array.from(byInn.values())
+    .sort((a, b) => b.score - a.score || a.inn.localeCompare(b.inn))
+    .slice(0, limit);
 }
 
 export function extractStrength(text) {

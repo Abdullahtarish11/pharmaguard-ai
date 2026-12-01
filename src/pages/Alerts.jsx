@@ -97,9 +97,14 @@ export default function Alerts() {
 
   return (
     <div className="grid">
-      <section className="card">
+      <section className="card page-header-card">
         <div className="card-head">
-          <h1 className="section-title">التنبيهات</h1>
+          <div>
+            <h1 className="section-title">التنبيهات والمتابعة</h1>
+            <p className="muted small" style={{ margin: 0 }}>
+              رصد تلقائي لنقص المخزون والدفعات المنتهية أو القريبة من انتهاء الصلاحية.
+            </p>
+          </div>
           <button className="btn btn-soft" type="button" onClick={load} disabled={busy}>
             {busy ? 'جارٍ التحديث…' : 'تحديث'}
           </button>
@@ -110,40 +115,40 @@ export default function Alerts() {
 
         <div className="grid grid-3">
           <div className="stat">
-            <span>حرجة</span>
+            <span>تنبيهات حرجة</span>
             <strong>{counts.high}</strong>
           </div>
           <div className="stat">
-            <span>متوسطة</span>
+            <span>تنبيهات متوسطة</span>
             <strong>{counts.medium}</strong>
           </div>
           <div className="stat">
-            <span>الإجمالي</span>
+            <span>إجمالي التنبيهات</span>
             <strong>{alerts.length}</strong>
           </div>
         </div>
 
         <div className="btn-row" style={{ marginTop: '0.9rem' }}>
           <button
-            className={filter === 'all' ? 'btn btn-primary' : 'btn btn-ghost'}
+            className={filter === 'all' ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'}
             type="button"
             onClick={() => setFilter('all')}
           >
-            الكل
+            الكل ({alerts.length})
           </button>
           <button
-            className={filter === 'high' ? 'btn btn-primary' : 'btn btn-ghost'}
+            className={filter === 'high' ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'}
             type="button"
             onClick={() => setFilter('high')}
           >
-            حرجة
+            حرجة ({counts.high})
           </button>
           <button
-            className={filter === 'medium' ? 'btn btn-primary' : 'btn btn-ghost'}
+            className={filter === 'medium' ? 'btn btn-primary btn-sm' : 'btn btn-ghost btn-sm'}
             type="button"
             onClick={() => setFilter('medium')}
           >
-            متوسطة
+            متوسطة ({counts.medium})
           </button>
         </div>
       </section>
@@ -154,10 +159,10 @@ export default function Alerts() {
           <span className="badge badge-muted">{visible.length} تنبيه</span>
         </div>
 
-        {busy && !data && <p className="muted small">جارٍ التحميل…</p>}
+        {busy && !data && <div className="state-box">جارٍ فحص التنبيهات…</div>}
         {!busy && data?.note && <div className="alert alert-success">{data.note}</div>}
         {!busy && !visible.length && !data?.note && (
-          <p className="muted small">لا توجد تنبيهات مطابقة للتصفية الحالية.</p>
+          <div className="state-box">لا توجد تنبيهات مطابقة للتصفية الحالية — المخزون في وضع سليم.</div>
         )}
 
         {visible.length > 0 && (
@@ -266,7 +271,7 @@ export default function Alerts() {
             </table>
           </div>
         ) : (
-          <p className="muted small">لا توجد سجلات محفوظة.</p>
+          <div className="state-box">لا توجد سجلات محفوظة.</div>
         )}
       </section>
     </div>

@@ -13,6 +13,7 @@
 
 import { normalizeBilingualDrugInput } from './bilingual.js';
 import { SAFETY_CLASSIFICATION } from './constants.js';
+import { severityArabicLabel, severityWeight } from './severity.js';
 import { lookupRxNorm } from './sources/rxnorm.js';
 import {
   extractClinicalWarningsFromLabel,
@@ -26,6 +27,7 @@ import {
   fetchDrugMonographs,
   fetchPairLiterature,
   resolveMedicineIdentity,
+  trackSourceResult,
 } from './sources/index.js';
 
 const MAX_RESEARCH_ROUNDS = 3;
@@ -249,37 +251,19 @@ function summarizeDirection(ev) {
   return 'positive';
 }
 
-function severityWeight(sev) {
-  const s = String(sev ?? '').toLowerCase();
-  if (['contraindicated', 'critical', 'boxed'].includes(s)) return 0;
-  if (['high', 'major', 'severe'].includes(s)) return 1;
-  if (['moderate', 'medium'].includes(s)) return 2;
-  if (['minor', 'low', 'mild'].includes(s)) return 3;
-  return 4;
-}
-
-const SEVERITY_ARABIC = Object.freeze({
-  contraindicated: 'ممنوع الجمع بينهما (Contraindicated)',
-  critical: 'حرج (صندوق أسود / شديد الخطورة)',
-  high: 'عالي الخطورة (Major)',
-  major: 'شديد (Major)',
-  moderate: 'متوسط (Moderate)',
-  minor: 'طفيف (Minor)',
-});
-
 function buildPairArabicSummary({ medALabel, medBLabel, classification, documentedSeverity, evidences, sameIngredient }) {
   if (sameIngredient) {
-    return `تطابق في المادة الفعالة (${sameIngredient}) بين اسمين تجاريين مختلفين: «${medALabel}» و«${medBLabel}». الجمع بينهما يرفع خطر تضاعف الجرعة دون مبرر سريري.`;
+    return `تطابق في المادة الفعالة (${sameIngredient}) بين اسمين تجاريين مختلفين: «${medALabel}» و«${medBLabel}». يُشتبه في احتمال تكرار علاجي وارتفاع خطر تضاعف الجرعة؛ يلزم مراجعة الوصفة والصيدلي قبل الصرف دون تعديل أو استبدال تلقائي.`;
   }
 
-  const sevLabel = documentedSeverity ? (SEVERITY_ARABIC[documentedSeverity] ?? documentedSeverity) : 'غير محددة في المصدر';
-  const sourcesNames = [...new Set(evidences.map((e) => e.sourceName))];
+  const sevLabel = severityArabicLabel(documentedSeverity);
+  const sourcesNames = [...new Set(evidences.map((e) => e.sourceName).filter(Boolean))];
 
   if (classification.code === SAFETY_CLASSIFICATION.DOCUMENTED_INTERACTION.code) {
-    return `تم رصد تداخل دوائي موثق بين «${medALabel}» و«${medBLabel}» عبر ${sourcesNames.join(' و')} — درجة الخطورة الموثقة: ${sevLabel}.`;
+    return `تم رصد تداخل دوائي موثق بين «${medALabel}» و«${medBLabel}» عبر ${sourcesNames.join(' و')} — درجة الخطورة الموثقة في المصدر: ${sevLabel}. يلزم تقييم الصيدلي أو الطبيب للبدائل أو ضبط الخطة العلاجية وفق الحالة السريرية دون تغيير تلقائي.`;
   }
   if (classification.code === SAFETY_CLASSIFICATION.SOURCE_CONFLICT.code) {
-    return `وُجد تعارض بين المصادر بشأن التداخل بين «${medALabel}» و«${medBLabel}» (${sourcesNames.join(' مقابل ')}). يلزم التحقق اليدوي من النشرة الأصلية.`;
+    return `وُجد تعارض أو اشتباه بين المصادر بشأن التداخل بين «${medALabel}» و«${medBLabel}» (${sourcesNames.join(' مقابل ')}). لا يُعد ذلك إثباتًا قاطعًا أو نفيًا؛ يلزم التحقق اليدوي من النشرة الأصلية ومراجعة المختص.`;
   }
   if (classification.code === SAFETY_CLASSIFICATION.SOURCE_ACCESS_FAILED.code) {
     return `تعذر إتمام التحقق بين «${medALabel}» و«${medBLabel}» بسبب فشل الوصول إلى أحد المصادر الطبية الرسمية أو كلها.`;
@@ -287,7 +271,7 @@ function buildPairArabicSummary({ medALabel, medBLabel, classification, document
   if (classification.code === SAFETY_CLASSIFICATION.INSUFFICIENT_INFO.code) {
     return `المعلومات المتاحة لا تكفي للحكم على التداخل بين «${medALabel}» و«${medBLabel}» (أحد الدواءين غير مطابق أو تنقصه نشرة رسمية).`;
   }
-  return `لم يُعثر على تداخل موثق بين «${medALabel}» و«${medBLabel}» في المصادر المفحوصة (${sourcesNames.join('، ') || 'المصادر الرسمية'}). هذا لا يعني أن الجمع «آمن» سريريًا.`;
+  return `لم يُعثر على معلومات توثّق تداخلًا بين «${medALabel}» و«${medBLabel}» في المصادر المفحوصة (${sourcesNames.join('، ') || 'المصادر الرسمية'}). عدم العثور على معلومات لا يعني أن الجمع «آمن» سريريًا أو خالٍ من المخاطر.`;
 }
 
 function findMatchingLocalInteractions(identityA, identityB, localRows = []) {
@@ -417,7 +401,7 @@ function collectPairSignals({
       sourceName: 'RxNorm',
       evidenceCategory: 'official_authority',
       direction: 'warning',
-      severity: 'moderate',
+      severity: null,
       originalText: `Both "${labelA}" (RxCUI ${identityA.rxnorm.rxcui}) and "${labelB}" (RxCUI ${identityB.rxnorm.rxcui}) resolve to active ingredient "${sharedIngredient}".`,
       sourceUrl: identityA.rxnorm.sourceUrl,
       publishedDate: null,
@@ -528,6 +512,7 @@ async function recoverSingleMedicineGap(
   },
 ) {
   const actions = [];
+  const isLiveFetch = fetchImpl === fetch;
   let updatedIdentity = identity;
   let updatedMonographs = monographs;
   let webFindings = [];
@@ -541,6 +526,7 @@ async function recoverSingleMedicineGap(
     const parts = splitCompoundCandidates(updatedIdentity);
     for (const part of parts) {
       const rxTry = await lookupRxNorm(part, { fetchImpl });
+      trackSourceResult('rxnorm', rxTry, { isLiveFetch });
       if (rxTry?.ok && rxTry.matched) {
         actions.push(`تفكيك المركب وتوحيد «${part}» عبر RxNorm (${rxTry.rxcui})`);
         const mergedIngredients = [
@@ -585,6 +571,7 @@ async function recoverSingleMedicineGap(
         },
         { fetchImpl },
       );
+      trackSourceResult('openfda', retryFda, { isLiveFetch });
       if (retryFda?.found) {
         updatedMonographs = { ...updatedMonographs, openfda: retryFda };
         actions.push(`استدراك نشرة openFDA عبر «${altName}»`);
@@ -603,6 +590,7 @@ async function recoverSingleMedicineGap(
         },
         { fetchImpl },
       );
+      trackSourceResult('dailymed', retryDm, { isLiveFetch });
       if (retryDm?.found && (retryDm.sections || !updatedMonographs.dailymed?.found)) {
         updatedMonographs = { ...updatedMonographs, dailymed: retryDm };
         actions.push(
@@ -637,6 +625,7 @@ async function recoverSingleMedicineGap(
           : [];
         for (const cand of candidateNames) {
           const rxWeb = await lookupRxNorm(cand, { fetchImpl });
+          trackSourceResult('rxnorm', rxWeb, { isLiveFetch });
           if (rxWeb?.ok && rxWeb.matched) {
             actions.push(`تأكيد مادة فعالة مكتشفة «${cand}» عبر RxNorm (${rxWeb.rxcui})`);
             updatedIdentity = {
@@ -1004,6 +993,7 @@ export async function runAutonomousPairResearch(
         maxResults: 3,
         mode: 'broad',
       });
+      trackSourceResult('pubmed', broadPm, { isLiveFetch: fetchImpl === fetch });
       if (broadPm?.ok && broadPm.articles?.length > 0) {
         literature = { ...literature, pubmed: broadPm };
         r2Steps.push({
@@ -1108,6 +1098,7 @@ export async function runAutonomousPairResearch(
           },
           { fetchImpl },
         );
+        trackSourceResult('dailymed', dmA, { isLiveFetch: fetchImpl === fetch });
         if (dmA?.found) monographsA = { ...monographsA, dailymed: dmA };
       }
       if (monographsB.dailymed?.found && !monographsB.dailymed?.sections) {
@@ -1121,6 +1112,7 @@ export async function runAutonomousPairResearch(
           },
           { fetchImpl },
         );
+        trackSourceResult('dailymed', dmB, { isLiveFetch: fetchImpl === fetch });
         if (dmB?.found) monographsB = { ...monographsB, dailymed: dmB };
       }
       r3Steps.push({
@@ -1138,6 +1130,7 @@ export async function runAutonomousPairResearch(
         maxResults: 4,
         mode: 'clinical_review',
       });
+      trackSourceResult('pubmed', reviewPm, { isLiveFetch: fetchImpl === fetch });
       if (reviewPm?.ok && reviewPm.articles?.length > 0) {
         r3Steps.push({
           tool: 'PubMed (مراجعات سريرية)',
@@ -1206,10 +1199,11 @@ export async function runAutonomousPairResearch(
     });
   }
 
-  // حساب الشدة الموثقة والتحذيرات الفردية والملخص العربي
+  // حساب الشدة الموثقة والتحذيرات الفردية والملخص العربي دون اختلاق شدة غير موجودة
   const severities = signals.positiveEvidences.map((e) => e.severity).filter(Boolean);
   severities.sort((a, b) => severityWeight(a) - severityWeight(b));
-  const documentedSeverity = severities[0] ?? (signals.sharedIngredient ? 'moderate' : null);
+  const documentedSeverity = severities[0] ?? null;
+  const documentedSeverityLabel = documentedSeverity ? severityArabicLabel(documentedSeverity) : null;
 
   const singleWarnings = [
     ...(monographsA.openfda?.primaryLabel
@@ -1241,6 +1235,7 @@ export async function runAutonomousPairResearch(
     monographsB,
     signals,
     documentedSeverity,
+    documentedSeverityLabel,
     singleWarnings: singleWarnings.slice(0, 8),
     arabicSummary,
     webSearch: webSearchResult,

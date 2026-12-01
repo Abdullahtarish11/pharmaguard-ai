@@ -20,32 +20,48 @@ import { fetchDailyMedSpl } from './dailymed.js';
 import { searchPubMedInteraction } from './pubmed.js';
 import { getSearchEngineConfigStatus, probeSearchEngines, searchMedicalWeb } from './openserp.js';
 
+const SOURCE_STATUS_LABELS = Object.freeze({
+  ready: 'جاهز (لم يُستعلم بعد)',
+  connected: 'متصل',
+  partial: 'متذبذب (يستجيب جزئيًا)',
+  degraded: 'متعثر',
+});
+
 const sourceHealth = {
-  rxnorm: { id: 'rxnorm', name: 'RxNorm (NLM)', status: 'ready', lastSuccessAt: null, lastError: null, requests: 0, failures: 0 },
-  openfda: { id: 'openfda', name: 'openFDA Drug Labels', status: 'ready', lastSuccessAt: null, lastError: null, requests: 0, failures: 0 },
-  dailymed: { id: 'dailymed', name: 'DailyMed SPL (NLM)', status: 'ready', lastSuccessAt: null, lastError: null, requests: 0, failures: 0 },
-  pubmed: { id: 'pubmed', name: 'PubMed (NCBI E-utilities)', status: 'ready', lastSuccessAt: null, lastError: null, requests: 0, failures: 0 },
+  rxnorm: { id: 'rxnorm', name: 'RxNorm (NLM)', status: 'ready', lastSuccessAt: null, lastFailureAt: null, lastError: null, requests: 0, successes: 0, failures: 0, consecutiveFailures: 0 },
+  openfda: { id: 'openfda', name: 'openFDA Drug Labels', status: 'ready', lastSuccessAt: null, lastFailureAt: null, lastError: null, requests: 0, successes: 0, failures: 0, consecutiveFailures: 0 },
+  dailymed: { id: 'dailymed', name: 'DailyMed SPL (NLM)', status: 'ready', lastSuccessAt: null, lastFailureAt: null, lastError: null, requests: 0, successes: 0, failures: 0, consecutiveFailures: 0 },
+  pubmed: { id: 'pubmed', name: 'PubMed (NCBI E-utilities)', status: 'ready', lastSuccessAt: null, lastFailureAt: null, lastError: null, requests: 0, successes: 0, failures: 0, consecutiveFailures: 0 },
 };
 
-function trackSourceResult(sourceKey, res) {
+export function trackSourceResult(sourceKey, res, { isLiveFetch = true } = {}) {
+  if (!isLiveFetch) return;
   const entry = sourceHealth[sourceKey];
   if (!entry) return;
   entry.requests += 1;
+  const nowIso = new Date().toISOString();
   if (res?.ok) {
+    entry.successes += 1;
+    entry.consecutiveFailures = 0;
     entry.status = 'connected';
-    entry.lastSuccessAt = new Date().toISOString();
+    entry.lastSuccessAt = nowIso;
     entry.lastError = null;
   } else {
     entry.failures += 1;
-    entry.status = 'degraded';
+    entry.consecutiveFailures += 1;
+    entry.lastFailureAt = nowIso;
     entry.lastError = res?.error ?? 'تعذر الوصول للمصدر';
+    entry.status = entry.consecutiveFailures >= 2 || entry.successes === 0 ? 'degraded' : 'partial';
   }
 }
 
 export function getSourcesTelemetry(searchEngineOverride = null) {
   const searchEngine = searchEngineOverride ?? getSearchEngineConfigStatus();
   return {
-    officialSources: Object.values(sourceHealth).map((s) => ({ ...s })),
+    officialSources: Object.values(sourceHealth).map((s) => ({
+      ...s,
+      statusLabel: SOURCE_STATUS_LABELS[s.status] ?? 'جاهز',
+    })),
     searchEngine,
     regionalPortals: REGIONAL_AUTHORITY_PORTALS.map((portal) => ({
       ...portal,
@@ -68,13 +84,14 @@ export async function getProbedSourcesTelemetry({ openserpUrl, searxngUrl, fetch
 export async function resolveMedicineIdentity(medicine, { fetchImpl = fetch } = {}) {
   const normalized = normalizeBilingualDrugInput(medicine);
   const candidates = normalized.englishCandidates;
+  const isLiveFetch = fetchImpl === fetch;
 
   let rx = null;
   let rxAccessError = null;
 
   for (const term of candidates.slice(0, 3)) {
     const res = await lookupRxNorm(term, { fetchImpl });
-    trackSourceResult('rxnorm', res);
+    trackSourceResult('rxnorm', res, { isLiveFetch });
     if (!res.ok) {
       rxAccessError = res.error;
       continue;
@@ -159,14 +176,15 @@ export async function fetchDrugMonographs(identity, { fetchImpl = fetch, include
   const genericName = identity?.primaryIngredient || identity?.englishCandidates?.[0] || null;
   const brandName = identity?.originalName || null;
   const rxcui = identity?.rxnorm?.rxcui || null;
+  const isLiveFetch = fetchImpl === fetch;
 
   const [fdaRes, dmRes] = await Promise.all([
     fetchOpenFdaLabel({ rxcui, genericName, brandName }, { fetchImpl }),
     fetchDailyMedSpl({ drugName: genericName, rxcui, fetchXml: includeDailyMedXml }, { fetchImpl }),
   ]);
 
-  trackSourceResult('openfda', fdaRes);
-  trackSourceResult('dailymed', dmRes);
+  trackSourceResult('openfda', fdaRes, { isLiveFetch });
+  trackSourceResult('dailymed', dmRes, { isLiveFetch });
 
   return {
     openfda: fdaRes,
@@ -184,6 +202,7 @@ export async function fetchPairLiterature(
 ) {
   const termA = identityA?.primaryIngredient || identityA?.englishCandidates?.[0];
   const termB = identityB?.primaryIngredient || identityB?.englishCandidates?.[0];
+  const isLiveFetch = fetchImpl === fetch;
 
   let pubmedRes = {
     ok: false,
@@ -196,7 +215,7 @@ export async function fetchPairLiterature(
 
   if (termA && termB) {
     pubmedRes = await searchPubMedInteraction(termA, termB, { fetchImpl, maxResults: 3 });
-    trackSourceResult('pubmed', pubmedRes);
+    trackSourceResult('pubmed', pubmedRes, { isLiveFetch });
   }
 
   let webSearchRes = null;

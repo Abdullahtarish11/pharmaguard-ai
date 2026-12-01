@@ -1,6 +1,6 @@
 const BASE = '/api';
 
-async function request(path, { method = 'GET', token, body } = {}) {
+async function request(path, { method = 'GET', token, body, signal } = {}) {
   const headers = {};
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   if (token) headers.Authorization = `Bearer ${token}`;
@@ -9,6 +9,7 @@ async function request(path, { method = 'GET', token, body } = {}) {
     method,
     headers,
     body: body === undefined ? undefined : JSON.stringify(body),
+    signal,
   });
 
   const text = await response.text();
@@ -48,6 +49,10 @@ export const api = {
     return response.text();
   },
   medicines: (token, query = '') => request(`/medicines${query}`, { token }),
+  autocompleteDrugs: (token, q, { limit = 10, signal } = {}) => {
+    const params = new URLSearchParams({ q: String(q ?? ''), limit: String(limit) });
+    return request(`/medicines/autocomplete?${params.toString()}`, { token, signal });
+  },
   createMedicine: (token, payload) => request('/medicines', { method: 'POST', token, body: payload }),
   importMedicines: (token, medicines) => request('/medicines/import', { method: 'POST', token, body: { medicines } }),
   updateMedicine: (token, id, payload) => request(`/medicines/${id}`, { method: 'PATCH', token, body: payload }),
@@ -66,7 +71,12 @@ export const api = {
   reportSummary: (token) => request('/reports/summary', { token }),
   saveReport: (token) => request('/reports', { method: 'POST', token }),
   reports: (token) => request('/reports', { token }),
-  askAgent: (token, question) => request('/agent/ask', { method: 'POST', token, body: { question } }),
+  askAgent: (token, question, { history } = {}) =>
+    request('/agent/ask', {
+      method: 'POST',
+      token,
+      body: history && history.length > 0 ? { question, history } : { question },
+    }),
   agentRuns: (token) => request('/agent/runs', { token }),
   agentSweepLatest: (token) => request('/agent/sweep/latest', { token }),
   runAgentSweep: (token) => request('/agent/sweep', { method: 'POST', token }),

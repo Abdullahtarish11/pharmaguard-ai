@@ -11,6 +11,7 @@ import {
 } from './inventory.js';
 import { getSafetyStatusForPharmacy } from './safety/worker.js';
 import { SAFETY_CLASSIFICATION } from './safety/constants.js';
+import { normalizeSeverityCode, severityArabicLabel, severityWeight } from './safety/severity.js';
 
 export const SWEEP_INTERVAL_HOURS_DEFAULT = 6;
 export const WATCH_INTERVAL_SECONDS_DEFAULT = 30;
@@ -205,23 +206,23 @@ function textMatchesTokens(drugText, tokens) {
   return false;
 }
 
-function severityRank(severity) {
-  const s = String(severity ?? '').toLowerCase();
-  if (['critical', 'high', 'major', 'severe', 'حرج', 'عالي', 'شديد'].includes(s)) return 0;
-  if (['moderate', 'medium', 'متوسط'].includes(s)) return 1;
-  if (['mild', 'low', 'minor', 'بسيط', 'منخفض'].includes(s)) return 2;
-  return 3;
+function formatUnifiedMedicineName(med) {
+  const trade = String(med?.name ?? '').trim();
+  const sci = String(med?.scientificName ?? '').trim();
+  if (!sci) return trade || '—';
+  if (!trade) return sci;
+  if (trade.toLowerCase().includes(sci.toLowerCase())) return trade;
+  return `${trade} (${sci})`;
 }
 
-/** يفحص جميع الأدوية المتوفرة في المخزون مقابل كامل جدول التداخلات الدوائية. */
+/** يفحص جميع الأدوية المتوفرة في المخزون مقابل كامل جدول التداخلات الدوائية مع منع تكرار أي زوج دوائي. */
 export function findInventoryInteractions(medicines = [], interactionRows = []) {
   const activeMeds = medicines.filter((m) => m && m.id != null && m.isActive !== false);
   const medWithTokens = activeMeds
     .map((med) => ({ med, tokens: extractMedicineTokens(med) }))
     .filter((entry) => entry.tokens.length > 0);
 
-  const conflicts = [];
-  const seen = new Set();
+  const byPair = new Map();
 
   for (const row of interactionRows) {
     const drugA = row?.drugA ?? null;
@@ -232,31 +233,72 @@ export function findInventoryInteractions(medicines = [], interactionRows = []) 
     const matchB = medWithTokens.filter((entry) => textMatchesTokens(drugB, entry.tokens));
     if (matchA.length === 0 || matchB.length === 0) continue;
 
+    const rowSeverity = normalizeSeverityCode(row.severity);
+    const rowDesc = row.description ? String(row.description).trim() : null;
+    const rowSource = row.source ? String(row.source).trim() : null;
+
     for (const a of matchA) {
       for (const b of matchB) {
         const idA = String(a.med.id);
         const idB = String(b.med.id);
         if (idA === idB) continue;
 
-        const pairKey = idA < idB ? `${idA}::${idB}` : `${idB}::${idA}`;
-        const interactionKey = `${pairKey}::${String(drugA).toLowerCase()}::${String(drugB).toLowerCase()}`;
-        if (seen.has(interactionKey)) continue;
-        seen.add(interactionKey);
+        const first = idA < idB ? a.med : b.med;
+        const second = idA < idB ? b.med : a.med;
+        const pairKey = `${String(first.id)}::${String(second.id)}`;
 
-        conflicts.push({
-          medicineA: { id: idA, name: a.med.name, scientificName: a.med.scientificName },
-          medicineB: { id: idB, name: b.med.name, scientificName: b.med.scientificName },
-          drugA,
-          drugB,
-          severity: row.severity ?? 'moderate',
-          description: row.description ?? null,
-          source: row.source ?? null,
-        });
+        const existing = byPair.get(pairKey);
+        if (!existing) {
+          byPair.set(pairKey, {
+            pairKey,
+            medicineA: {
+              id: String(first.id),
+              name: first.name,
+              scientificName: first.scientificName ?? null,
+              unifiedName: formatUnifiedMedicineName(first),
+            },
+            medicineB: {
+              id: String(second.id),
+              name: second.name,
+              scientificName: second.scientificName ?? null,
+              unifiedName: formatUnifiedMedicineName(second),
+            },
+            drugA,
+            drugB,
+            severity: rowSeverity,
+            severityLabel: severityArabicLabel(rowSeverity),
+            description: rowDesc,
+            source: rowSource,
+            matchedRulesCount: 1,
+            _ruleKeys: new Set([`${String(drugA).toLowerCase()}::${String(drugB).toLowerCase()}`]),
+            _descriptions: new Set(rowDesc ? [rowDesc] : []),
+            _sources: new Set(rowSource ? [rowSource] : []),
+          });
+        } else {
+          const ruleKey = `${String(drugA).toLowerCase()}::${String(drugB).toLowerCase()}`;
+          if (!existing._ruleKeys.has(ruleKey)) {
+            existing._ruleKeys.add(ruleKey);
+            existing.matchedRulesCount += 1;
+          }
+          if (severityWeight(rowSeverity) < severityWeight(existing.severity)) {
+            existing.severity = rowSeverity;
+            existing.severityLabel = severityArabicLabel(rowSeverity);
+          }
+          if (rowDesc && !existing._descriptions.has(rowDesc)) {
+            existing._descriptions.add(rowDesc);
+            existing.description = [...existing._descriptions].join(' | ');
+          }
+          if (rowSource && !existing._sources.has(rowSource)) {
+            existing._sources.add(rowSource);
+            existing.source = [...existing._sources].join('، ');
+          }
+        }
       }
     }
   }
 
-  conflicts.sort((a, b) => severityRank(a.severity) - severityRank(b.severity));
+  const conflicts = [...byPair.values()].map(({ _ruleKeys, _descriptions, _sources, ...clean }) => clean);
+  conflicts.sort((a, b) => severityWeight(a.severity) - severityWeight(b.severity));
   return conflicts;
 }
 
@@ -398,7 +440,7 @@ export async function discoverPharmacies(admin, columns) {
 }
 
 function buildFefoQueue(medicines, batches, now = new Date()) {
-  const medNames = new Map(medicines.filter((m) => m?.id != null).map((m) => [String(m.id), m.name]));
+  const medMap = new Map(medicines.filter((m) => m?.id != null).map((m) => [String(m.id), m]));
   const grouped = new Map();
   for (const batch of batches) {
     if (!batch.medicineId) continue;
@@ -411,13 +453,20 @@ function buildFefoQueue(medicines, batches, now = new Date()) {
   for (const [medId, list] of grouped.entries()) {
     const sorted = sortBatchesFefo(list, now);
     if (sorted.length > 0) {
+      const med = medMap.get(medId);
+      const totalValidUnits = sorted.reduce((sum, b) => sum + (Number(b.quantity) || 0), 0);
       queue.push({
         medicineId: medId,
-        medicineName: medNames.get(medId) ?? medId,
+        medicineName: med?.name ?? medId,
+        scientificName: med?.scientificName ?? null,
+        unifiedName: med ? formatUnifiedMedicineName(med) : medId,
         firstBatch: sorted[0].batchNumber ?? sorted[0].id,
         firstExpiry: sorted[0].expiryDate ?? null,
         firstQuantity: sorted[0].quantity,
+        daysToExpiry: sorted[0].daysToExpiry ?? null,
+        expiryBucket: sorted[0].expiryBucket ?? 'unknown',
         validBatches: sorted.length,
+        totalValidUnits,
       });
     }
   }
@@ -427,6 +476,7 @@ function buildFefoQueue(medicines, batches, now = new Date()) {
 
 function formatSweepArabicReport({ pharmacyName, trigger, reason, summary, alerts, alertSync, fefoQueue, interactions, expiredCost, inbound, outbound, ranAt }) {
   const triggerLabel = TRIGGER_LABELS[trigger] ?? trigger;
+  const criticalInteractions = interactions.filter((i) => severityWeight(i.severity) <= 1).length;
   const lines = [
     `تقرير الفحص الآلي الشامل للوكلاء الثلاثة (${triggerLabel}${reason ? ` — ${reason}` : ''}) — ${pharmacyName}`,
     `وقت الفحص: ${ranAt}`,
@@ -438,11 +488,12 @@ function formatSweepArabicReport({ pharmacyName, trigger, reason, summary, alert
     `• أصناف جاهزة بترتيب FEFO: ${fefoQueue.length}`,
     '',
     `2) وكيل سلامة الأدوية:`,
-    `• التداخلات الدوائية المكتشفة بين أدوية المخزون: ${interactions.length} (حرجة/شديدة: ${interactions.filter((i) => severityRank(i.severity) === 0).length})`,
+    `• أزواج الأدوية ذات التداخل المسجّل محليًا: ${interactions.length} (عالية/حرجة: ${criticalInteractions})`,
   ];
 
   for (const conflict of interactions.slice(0, 8)) {
-    lines.push(`  - ${conflict.medicineA.name} × ${conflict.medicineB.name} (${conflict.severity}): ${conflict.description ?? `${conflict.drugA} + ${conflict.drugB}`}`);
+    const sevText = conflict.severity ? severityArabicLabel(conflict.severity) : 'غير محددة في المصدر';
+    lines.push(`  - ${conflict.medicineA.unifiedName || conflict.medicineA.name} × ${conflict.medicineB.unifiedName || conflict.medicineB.name} (${sevText}): ${conflict.description ?? `${conflict.drugA} + ${conflict.drugB}`}`);
   }
 
   lines.push(
@@ -619,7 +670,7 @@ export async function auditSinglePharmacy({
     isEnumValueSupported(columns, 'inventory_alerts', alertCols.type, 'drug_interaction')
   ) {
     const interactionPayloads = [];
-    for (const conflict of interactionConflicts.filter((c) => severityRank(c.severity) === 0).slice(0, 15)) {
+    for (const conflict of interactionConflicts.filter((c) => severityWeight(c.severity) <= 1).slice(0, 15)) {
       const msg = `تداخل دوائي حرج في المخزون: ${conflict.medicineA.name} × ${conflict.medicineB.name}`;
       const alreadyExists = storedAlertsCache.some((s) => s.message === msg && !s.resolved);
       if (!alreadyExists) {
@@ -647,17 +698,20 @@ export async function auditSinglePharmacy({
   const externalDocumentedCount = (liveSafetyResearch?.pharmacy?.pairFindings ?? []).filter(
     (f) => f.classification?.code === SAFETY_CLASSIFICATION.DOCUMENTED_INTERACTION.code,
   ).length;
-  const externalWarningsCount = (liveSafetyResearch?.pharmacy?.medicineWarnings ?? []).reduce(
-    (sum, item) => sum + (item.warnings?.length ?? 0),
-    0,
-  );
+  const externalWarningsCount =
+    liveSafetyResearch?.pharmacy?.singleMedicineWarningsCount ??
+    (liveSafetyResearch?.pharmacy?.medicineWarnings ?? []).reduce(
+      (sum, item) => sum + (item.warnings?.length ?? 0),
+      0,
+    );
+  const searchEngineInfo = liveSafetyResearch?.telemetry?.searchEngine ?? {};
 
   const safetyAgentMetrics = {
     label: 'وكيل سلامة الأدوية',
     interactionsCatalogRows: interactionRows.length,
     inventoryConflictsCount: interactionConflicts.length,
-    criticalConflictsCount: interactionConflicts.filter((c) => severityRank(c.severity) === 0).length,
-    conflicts: interactionConflicts.slice(0, 25),
+    criticalConflictsCount: interactionConflicts.filter((c) => severityWeight(c.severity) <= 1).length,
+    conflicts: interactionConflicts.slice(0, 100),
     externalResearch: {
       workerStatus: liveSafetyResearch?.worker?.statusLabel ?? 'متوقف',
       workerRunning: Boolean(liveSafetyResearch?.worker?.running),
@@ -665,8 +719,11 @@ export async function auditSinglePharmacy({
       lastError: liveSafetyResearch?.pharmacy?.lastError ?? null,
       documentedInteractionsCount: externalDocumentedCount,
       documentedWarningsCount: externalWarningsCount,
+      pairWarningsCount: liveSafetyResearch?.pharmacy?.counts?.documented_warning ?? 0,
       counts: liveSafetyResearch?.pharmacy?.counts ?? null,
-      searchEngineStatus: liveSafetyResearch?.telemetry?.searchEngine?.status ?? 'not_configured',
+      searchEngineConfigured: Boolean(searchEngineInfo.configured),
+      searchEngineStatus: searchEngineInfo.status ?? 'not_configured',
+      searchEngineStatusLabel: searchEngineInfo.statusLabel ?? 'غير مُعد',
     },
   };
 
@@ -741,8 +798,10 @@ export async function auditSinglePharmacy({
       analytics_agent: analyticsAgentMetrics,
     },
     summary,
-    fefoTop: fefoQueue.slice(0, 15),
-    alerts: computedAlerts.slice(0, 50),
+    fefoTop: fefoQueue.slice(0, 100),
+    fefoTotalCount: fefoQueue.length,
+    alerts: computedAlerts.slice(0, 100),
+    totalAlertsCount: computedAlerts.length,
   };
 
   // مقارنة البصمة لاكتشاف أي تغيير فعلي ومنع إغراق جداول السجلات بتقارير مكررة مطابقة

@@ -74,16 +74,23 @@ export default function Login() {
   }
 
   return (
-    <div className="grid grid-2">
-      <div className="card">
+    <div className="grid grid-2 auth-grid">
+      <div className="card page-header-card">
         <h1 className="section-title">
           {passwordRecovery ? 'تعيين كلمة مرور جديدة' : forgotMode ? 'استعادة كلمة المرور' : 'تسجيل الدخول'}
         </h1>
+        <p className="muted small" style={{ marginBottom: '1rem' }}>
+          {passwordRecovery
+            ? 'أدخل كلمة مرور قوية لحسابك في الصيدلية.'
+            : forgotMode
+              ? 'أدخل بريدك الإلكتروني لإرسال رابط إعادة تعيين كلمة المرور.'
+              : 'سجّل الدخول للوصول إلى المخزون، الصرف، وفحص التداخلات الدوائية.'}
+        </p>
 
         {!ready && (
           <div className="alert alert-warn">
-            لم تُضف مفاتيح Supabase بعد. أضف <span dir="ltr">SUPABASE_URL</span> و{' '}
-            <span dir="ltr">SUPABASE_ANON_KEY</span> في Settings → Environment variables ثم أعد تحميل الصفحة.
+            لم تُضف مفاتيح Supabase بعد. أضف <span className="ltr-val" dir="ltr">SUPABASE_URL</span> و{' '}
+            <span className="ltr-val" dir="ltr">SUPABASE_ANON_KEY</span> في Settings → Environment variables ثم أعد تحميل الصفحة.
           </div>
         )}
         {session && !passwordRecovery && (
@@ -126,13 +133,14 @@ export default function Login() {
                 type="email"
                 dir="ltr"
                 autoComplete="email"
+                placeholder="name@pharmacy.com"
                 value={email}
                 onChange={(event) => setEmail(event.target.value)}
                 required
                 disabled={!ready || busy}
               />
             </div>
-            <div className="btn-row">
+            <div className="btn-row btn-row-mobile-stack">
               <button className="btn btn-primary" type="submit" disabled={!ready || busy}>
                 {busy ? 'جارٍ الإرسال…' : 'إرسال رابط الاستعادة'}
               </button>
@@ -159,6 +167,7 @@ export default function Login() {
                 type="email"
                 dir="ltr"
                 autoComplete="email"
+                placeholder="name@pharmacy.com"
                 value={email}
                 onChange={(event) => setEmail(event.target.value)}
                 required
@@ -201,13 +210,16 @@ export default function Login() {
       </div>
 
       <div className="card">
-        <h2 className="section-title">لا تملك حسابًا؟</h2>
+        <h2 className="section-title">لا تملك حسابًا بعد؟</h2>
+        <p className="muted small">
+          إذا كنت تعمل في الصيدلية (صيدلي، مسؤول مخزون، أو قارئ تقارير) أنشئ حساب موظف وسيفعّله المالك. أما إذا كنت تؤسس الصيدلية لأول مرة فابدأ بتهيئة حساب المالك.
+        </p>
         <div className="btn-row btn-row-mobile-stack">
           <Link className="btn btn-soft" to="/register">
-            تسجيل موظف
+            تسجيل موظف جديد
           </Link>
           <Link className="btn btn-ghost" to="/setup">
-            تهيئة المالك
+            تهيئة أول مالك
           </Link>
         </div>
       </div>

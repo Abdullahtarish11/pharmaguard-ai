@@ -127,9 +127,14 @@ export default function Movements() {
 
   return (
     <div className="grid">
-      <section className="card">
+      <section className="card page-header-card">
         <div className="card-head">
-          <h1 className="section-title">حركات المخزون</h1>
+          <div>
+            <h1 className="section-title">الصرف وحركات المخزون</h1>
+            <p className="muted small" style={{ margin: 0 }}>
+              صرف تلقائي للدفعات الأقرب انتهاءً (FEFO)، أو تسجيل استلام وإتلاف وتعديل رصيد مع سجل تدقيقي كامل.
+            </p>
+          </div>
           <button className="btn btn-soft" type="button" onClick={load} disabled={busy}>
             {busy ? 'جارٍ التحديث…' : 'تحديث'}
           </button>
@@ -297,8 +302,8 @@ export default function Movements() {
             <span className="badge badge-muted">{movements.length}</span>
           </div>
         </div>
-        {busy && !movements.length && <p className="muted small">جارٍ التحميل…</p>}
-        {!busy && !movements.length && <p className="muted small">لا توجد حركات مسجّلة بعد.</p>}
+        {busy && !movements.length && <div className="state-box">جارٍ تحميل الحركات…</div>}
+        {!busy && !movements.length && <div className="state-box">لا توجد حركات مسجّلة بعد.</div>}
         {movements.length > 0 && (
           <div className="table-wrap table-mobile-cards">
             <table>
@@ -315,9 +320,15 @@ export default function Movements() {
               <tbody>
                 {movements.map((movement) => (
                   <tr key={movement.id}>
-                    <td data-label="النوع">{typeLabels[movement.type] ?? movement.type ?? '—'}</td>
+                    <td data-label="النوع">
+                      <span className="badge badge-muted">{typeLabels[movement.type] ?? movement.type ?? '—'}</span>
+                    </td>
                     <td data-label="الدواء">{movement.medicineName ?? '—'}</td>
-                    <td data-label="الدفعة">{movement.batchNumber ?? movement.batchId ?? '—'}</td>
+                    <td data-label="الدفعة">
+                      <span className="ltr-val" dir="ltr">
+                        {movement.batchNumber ?? movement.batchId ?? '—'}
+                      </span>
+                    </td>
                     <td data-label="الكمية">{movement.quantity ?? '—'}</td>
                     <td data-label="ملاحظة" className="col-wrap">{movement.note ?? '—'}</td>
                     <td data-label="التاريخ">{formatDate(movement.createdAt)}</td>

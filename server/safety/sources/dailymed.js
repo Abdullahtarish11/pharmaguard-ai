@@ -227,10 +227,21 @@ export function extractInteractionFromDailyMed(spl, targetTerms = []) {
   if (!negated) {
     if (contraHits.length > 0 || /\bcontraindicated\b|\bdo\s+not\s+(?:use|coadminister)\b/i.test(joined)) {
       severity = 'contraindicated';
-    } else if (boxedHits.length > 0 || /\bavoid\b|\brhabdomyolysis\b|\bmyopathy\b|\bfatal\b|\bsevere\b/i.test(joined)) {
+    } else if (
+      boxedHits.length > 0 ||
+      /\bmajor\s+(?:drug\s+)?interaction\b|\bavoid\s+(?:concomitant|coadministration|use)\b|\brhabdomyolysis\b|\bmyopathy\b|\bfatal\b|\blife-threatening\b|\bsevere\b|\bbleeding\b|\bhemorrhage\b|\bqt\s+prolongation\b/i.test(
+        joined,
+      )
+    ) {
       severity = 'major';
-    } else if (interHits.length > 0 || warnHits.length > 0) {
+    } else if (
+      /\bmoderate\s+(?:drug\s+)?interaction\b|\bdose\s+(?:adjustment|reduction|limit|limitation)\b|\bincreas(?:e|es|ed)\s+(?:plasma|auc|exposure|concentration|levels)\b|\bmonitor\b/i.test(
+        joined,
+      )
+    ) {
       severity = 'moderate';
+    } else if (/\b(?:minor|mild)\s+(?:drug\s+)?interaction\b/i.test(joined)) {
+      severity = 'minor';
     }
   }
 

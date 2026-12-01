@@ -71,9 +71,14 @@ export default function Reports() {
 
   return (
     <div className="grid">
-      <section className="card">
+      <section className="card page-header-card">
         <div className="card-head">
-          <h1 className="section-title">التقارير</h1>
+          <div>
+            <h1 className="section-title">التقارير والتحليلات</h1>
+            <p className="muted small" style={{ margin: 0 }}>
+              ملخص شامل لقيمة المخزون، النواقص، والدفعات القريبة من الانتهاء مع إمكانية الطباعة أو حفظ لقطة.
+            </p>
+          </div>
           <div className="btn-row" style={{ marginTop: 0 }}>
             <button className="btn btn-soft" type="button" onClick={load} disabled={busy}>
               {busy ? 'جارٍ الحساب…' : 'تحديث'}
@@ -97,7 +102,7 @@ export default function Reports() {
           </div>
         )}
 
-        {!summary && busy && <p className="muted small">جارٍ التحميل…</p>}
+        {!summary && busy && <div className="state-box">جارٍ حساب التقرير…</div>}
 
         {summary && (
           <div className="grid grid-3" style={{ marginTop: '0.6rem' }}>
@@ -133,7 +138,7 @@ export default function Reports() {
         )}
       </section>
 
-      <section className="grid grid-2">
+      <section className="grid grid-2-lg">
         <div className="card">
           <div className="card-head">
             <h2 className="section-title">أدوية تحت حد إعادة الطلب</h2>
@@ -161,7 +166,7 @@ export default function Reports() {
               </table>
             </div>
           ) : (
-            <p className="muted small">لا توجد أصناف عند حد إعادة الطلب.</p>
+            <div className="state-box">لا توجد أصناف عند حد إعادة الطلب.</div>
           )}
         </div>
 
@@ -186,9 +191,17 @@ export default function Reports() {
                   {expiring.map((row) => (
                     <tr key={row.batchId}>
                       <td data-label="الدواء">{row.medicineName ?? '—'}</td>
-                      <td data-label="الدفعة">{row.batchNumber ?? row.batchId}</td>
+                      <td data-label="الدفعة">
+                        <span className="ltr-val" dir="ltr">
+                          {row.batchNumber ?? row.batchId}
+                        </span>
+                      </td>
                       <td data-label="الكمية">{row.quantity}</td>
-                      <td data-label="الصلاحية" dir="ltr">{row.expiryDate}</td>
+                      <td data-label="الصلاحية">
+                        <span className="ltr-val" dir="ltr">
+                          {row.expiryDate}
+                        </span>
+                      </td>
                       <td data-label="الأيام">{row.daysToExpiry}</td>
                     </tr>
                   ))}
@@ -196,7 +209,7 @@ export default function Reports() {
               </table>
             </div>
           ) : (
-            <p className="muted small">لا توجد دفعات تنتهي خلال 90 يومًا.</p>
+            <div className="state-box">لا توجد دفعات تنتهي خلال 90 يومًا.</div>
           )}
         </div>
       </section>
@@ -214,7 +227,7 @@ export default function Reports() {
             ))}
           </div>
         ) : (
-          <p className="muted small">لا توجد حركات مخزون مسجّلة بعد.</p>
+          <div className="state-box">لا توجد حركات مخزون مسجّلة بعد.</div>
         )}
       </section>
 
@@ -256,12 +269,20 @@ export default function Reports() {
             </table>
           </div>
         ) : (
-          <p className="muted small">لا توجد لقطات محفوظة.</p>
+          <div className="state-box">لا توجد لقطات محفوظة.</div>
         )}
       </section>
 
       {selectedReport && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="تفاصيل اللقطة المحفوظة">
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="تفاصيل اللقطة المحفوظة"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setSelectedReport(null);
+          }}
+        >
           <div className="modal-card">
             <h3 className="section-title">{selectedReport.title ?? 'تفاصيل التقرير'}</h3>
             <p className="muted small">التاريخ: {formatDate(selectedReport.createdAt)}</p>

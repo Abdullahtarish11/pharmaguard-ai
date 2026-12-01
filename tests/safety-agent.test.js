@@ -57,6 +57,7 @@ test('2. التحقق الحي من المصادر الرسمية الأصلية
   const result = await analyzeDrugPair(
     { id: 'sim-1', name: 'سيمفاستاتين', scientificName: 'Simvastatin' },
     { id: 'cla-1', name: 'كلاريثروميسين', scientificName: 'Clarithromycin' },
+    { includeWebSearch: false },
   );
 
   assert.equal(result.medicineA.primaryIngredient.toLowerCase(), 'simvastatin');

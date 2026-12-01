@@ -88,17 +88,13 @@ export default function ExpiryAlertsPanel({ summary, alerts = [], loading = fals
       </div>
 
       {loading && items.length === 0 ? (
-        <p className="muted small" style={{ margin: '0.75rem 0 0' }}>
-          جارٍ فحص تواريخ صلاحية الدفعات…
-        </p>
+        <div className="state-box">جارٍ فحص تواريخ صلاحية الدفعات…</div>
       ) : counts.total === 0 ? (
         <div className="alert alert-success" style={{ marginTop: '0.75rem', marginBottom: 0 }}>
           لا توجد أدوية منتهية أو قريبة من الانتهاء خلال الـ 90 يومًا القادمة وفق بيانات الدفعات المسجّلة.
         </div>
       ) : visibleItems.length === 0 ? (
-        <p className="muted small" style={{ margin: '0.75rem 0 0' }}>
-          لا توجد أدوية ضمن فئة التنبيه المحددة حاليًا.
-        </p>
+        <div className="state-box">لا توجد أدوية ضمن فئة التنبيه المحددة حاليًا.</div>
       ) : (
         <div className="expiry-alert-list">
           {visibleItems.map((item) => {
@@ -111,9 +107,9 @@ export default function ExpiryAlertsPanel({ summary, alerts = [], loading = fals
                     <span className={badgeClassFor(item.level)}>{meta.label}</span>
                   </div>
                   <div className="expiry-item-meta small">
-                    <span>دفعة: {item.batchNumber}</span>
+                    <span>دفعة: <span className="ltr-val" dir="ltr">{item.batchNumber}</span></span>
                     <span>الكمية: {item.quantity} وحدة</span>
-                    <span dir="ltr">{item.expiryDate ?? '—'}</span>
+                    <span className="ltr-val" dir="ltr">{item.expiryDate ?? '—'}</span>
                     <strong>{formatDaysLabel(item)}</strong>
                   </div>
                 </div>

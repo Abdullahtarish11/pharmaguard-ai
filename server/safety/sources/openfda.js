@@ -244,11 +244,13 @@ export function extractInteractionEvidenceFromLabel(label, targetTerms = []) {
     ) {
       severity = 'major';
     } else if (
-      /\bdose\s+(?:adjustment|reduction|limit|limitation)\b|\bincreas(?:e|es|ed)\s+(?:plasma|auc|exposure|concentration|levels)\b|\bmonitor\b/i.test(
+      /\bmoderate\s+(?:drug\s+)?interaction\b|\bdose\s+(?:adjustment|reduction|limit|limitation)\b|\bincreas(?:e|es|ed)\s+(?:plasma|auc|exposure|concentration|levels)\b|\bmonitor\b/i.test(
         combinedLower,
       )
     ) {
       severity = 'moderate';
+    } else if (/\b(?:minor|mild)\s+(?:drug\s+)?interaction\b/i.test(combinedLower)) {
+      severity = 'minor';
     }
   }
 
@@ -313,7 +315,7 @@ export function extractClinicalWarningsFromLabel(label) {
       warnings.push({
         category: 'dose',
         categoryLabel: 'ضوابط وحدود الجرعة الموثقة',
-        severity: 'moderate',
+        severity: null,
         originalText: doseHits.join(' ').slice(0, 600),
         ...citation,
       });
@@ -331,7 +333,7 @@ export function extractClinicalWarningsFromLabel(label) {
       warnings.push({
         category: 'age',
         categoryLabel: 'تحذيرات العمر والفئات العمرية',
-        severity: 'moderate',
+        severity: null,
         originalText: ageHits.join(' ').slice(0, 600),
         ...citation,
       });
@@ -351,7 +353,7 @@ export function extractClinicalWarningsFromLabel(label) {
       warnings.push({
         category: 'condition',
         categoryLabel: 'تحذيرات الحالة الصحية (الحمل/الرضاعة/الكلى/الكبد)',
-        severity: /contraindicated|fetal\s+harm|boxed/i.test(condHits.join(' ')) ? 'high' : 'moderate',
+        severity: /contraindicated|fetal\s+harm|boxed/i.test(condHits.join(' ')) ? 'high' : null,
         originalText: condHits.join(' ').slice(0, 600),
         ...citation,
       });

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { api } from '../api.js';
 import { useApp } from '../context.jsx';
 import BarcodeScannerModal from '../components/BarcodeScannerModal.jsx';
+import DrugAutocompleteInput from '../components/DrugAutocompleteInput.jsx';
 import { findMedicineByBarcode, parseBarcodePayload, pickFefoBatchForMedicine } from '../barcode.js';
 import {
   PDF_INTERACTIONS,
@@ -62,6 +63,7 @@ export default function Inventory() {
   const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [pickedMedicineMeta, setPickedMedicineMeta] = useState(null);
 
   const medSectionRef = useRef(null);
   const medNameInputRef = useRef(null);
@@ -123,6 +125,7 @@ export default function Inventory() {
         reorderLevel: medicineForm.reorderLevel === '' ? null : Number(medicineForm.reorderLevel),
       });
       setMedicineForm(EMPTY_MEDICINE);
+      setPickedMedicineMeta(null);
       setNotice('أُضيف الدواء إلى جدول medicines.');
       await load();
     } catch (err) {
@@ -444,9 +447,14 @@ export default function Inventory() {
 
   return (
     <div className="grid">
-      <section className="card">
+      <section className="card page-header-card" id="inv-scan">
         <div className="card-head">
-          <h1 className="section-title">المخزون</h1>
+          <div>
+            <h1 className="section-title">المخزون والدفعات</h1>
+            <p className="muted small" style={{ margin: 0 }}>
+              إدارة الأدوية، قراءة باركود الكاميرا وGS1، ومتابعة تواريخ الصلاحية حسب أولوية FEFO.
+            </p>
+          </div>
           <div className="btn-row" style={{ marginTop: 0 }}>
             <button className="btn btn-primary" type="button" onClick={() => setScanModalMode('quick')}>
               📷 مسح باركود
@@ -456,8 +464,16 @@ export default function Inventory() {
             </button>
           </div>
         </div>
-        {error && <div className="alert alert-error">{error}</div>}
-        {notice && <div className="alert alert-success">{notice}</div>}
+        <div className="quick-jump-bar" aria-label="اختصارات أقسام المخزون">
+          <a className="chip-btn" href="#inv-meds">قائمة الأدوية ({medicines.length})</a>
+          <a className="chip-btn" href="#inv-batches">الدفعات FEFO ({batches.length})</a>
+          <a className="chip-btn" href="#inv-add-med">إضافة دواء</a>
+          <a className="chip-btn" href="#inv-add-batch">إضافة دفعة</a>
+          <a className="chip-btn" href="#inv-adjust">تسجيل حركة</a>
+          {canWrite && <a className="chip-btn" href="#inv-import">استيراد دفعة واحدة</a>}
+        </div>
+        {error && <div className="alert alert-error" style={{ marginTop: '0.85rem' }}>{error}</div>}
+        {notice && <div className="alert alert-success" style={{ marginTop: '0.85rem' }}>{notice}</div>}
         {!canWrite && (
           <div className="alert alert-warn">
             دورك ({me?.role ?? 'غير محدد'}) يسمح بالعرض فقط. الإضافة والتعديل متاحان للمالك والصيدلي ومسؤول المخزون.
@@ -567,7 +583,7 @@ export default function Inventory() {
         </div>
       </section>
 
-      <section className="card" ref={medSectionRef}>
+      <section className="card" id="inv-add-med" ref={medSectionRef}>
         <div className="card-head">
           <h2 className="section-title">إضافة دواء</h2>
         </div>
@@ -575,23 +591,65 @@ export default function Inventory() {
           <div className="grid grid-2">
             <div className="field">
               <label htmlFor="m-name">الاسم التجاري *</label>
-              <input
-                ref={medNameInputRef}
+              <DrugAutocompleteInput
+                inputRef={medNameInputRef}
                 id="m-name"
-                className="input"
+                token={token}
                 value={medicineForm.name}
-                onChange={(event) => setMedicineForm({ ...medicineForm, name: event.target.value })}
+                onChange={(val) => {
+                  setMedicineForm((prev) => ({ ...prev, name: val }));
+                  setPickedMedicineMeta(null);
+                }}
+                onSelectSuggestion={(item) => {
+                  setMedicineForm((prev) => ({
+                    ...prev,
+                    name: item.tradeName || item.scientificName || prev.name,
+                    scientificName: item.scientificName || item.activeIngredient || prev.scientificName,
+                    strength: item.strength || prev.strength || '',
+                    form: item.dosageForm || prev.form || '',
+                  }));
+                  setPickedMedicineMeta(item);
+                }}
+                placeholder="مثال: Zocor أو بنادول أو Amoxicillin"
                 disabled={!canWrite || saving}
                 required
               />
+              {pickedMedicineMeta && (pickedMedicineMeta.scientificName || pickedMedicineMeta.activeIngredient || pickedMedicineMeta.strength || pickedMedicineMeta.dosageForm) && (
+                <div className="selected-drug-chip" aria-label="تفاصيل الدواء المختار">
+                  {pickedMedicineMeta.scientificName && (
+                    <span>العلمي: <strong dir="auto">{pickedMedicineMeta.scientificName}</strong></span>
+                  )}
+                  {pickedMedicineMeta.activeIngredient && (
+                    <span>المادة الفعالة: <strong dir="auto">{pickedMedicineMeta.activeIngredient}</strong></span>
+                  )}
+                  {pickedMedicineMeta.strength && (
+                    <span>التركيز: <strong dir="ltr">{pickedMedicineMeta.strength}</strong></span>
+                  )}
+                  {pickedMedicineMeta.dosageForm && <span>الشكل: {pickedMedicineMeta.dosageForm}</span>}
+                </div>
+              )}
             </div>
             <div className="field">
               <label htmlFor="m-scientific">الاسم العلمي</label>
-              <input
+              <DrugAutocompleteInput
                 id="m-scientific"
-                className="input"
+                token={token}
                 value={medicineForm.scientificName}
-                onChange={(event) => setMedicineForm({ ...medicineForm, scientificName: event.target.value })}
+                onChange={(val) => {
+                  setMedicineForm((prev) => ({ ...prev, scientificName: val }));
+                  setPickedMedicineMeta(null);
+                }}
+                onSelectSuggestion={(item) => {
+                  setMedicineForm((prev) => ({
+                    ...prev,
+                    scientificName: item.scientificName || item.activeIngredient || item.tradeName || prev.scientificName,
+                    name: prev.name || item.tradeName || item.scientificName || '',
+                    strength: item.strength || prev.strength || '',
+                    form: item.dosageForm || prev.form || '',
+                  }));
+                  setPickedMedicineMeta(item);
+                }}
+                placeholder="مثال: Simvastatin أو سيمفاستاتين"
                 disabled={!canWrite || saving}
               />
             </div>
@@ -672,7 +730,7 @@ export default function Inventory() {
       </section>
 
       {canWrite && (
-        <section className="card">
+        <section className="card" id="inv-import">
           <div className="card-head">
             <h2 className="section-title">استيراد قاعدة بيانات أدوية وتداخلات (دفعة واحدة)</h2>
             <button className="btn btn-ghost btn-sm" type="button" onClick={downloadCsvTemplate}>
@@ -770,16 +828,20 @@ export default function Inventory() {
         </section>
       )}
 
-      <section className="card">
+      <section className="card" id="inv-meds">
         <div className="card-head">
           <h2 className="section-title">الأدوية</h2>
           <div className="btn-row" style={{ marginTop: 0 }}>
-            <input
+            <DrugAutocompleteInput
+              id="inv-medicine-search"
+              token={token}
               className="input search-input"
-              type="search"
+              wrapperClassName="autocomplete-search-wrap"
               placeholder="بحث بالاسم أو الباركود…"
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(val) => setSearch(val)}
+              onSelectSuggestion={(item) => setSearch(item.tradeName || item.scientificName || '')}
+              skipWhenNumeric
             />
             <label className="small muted checkbox-label">
               <input
@@ -792,8 +854,8 @@ export default function Inventory() {
             <span className="badge badge-muted">{medicines.length}</span>
           </div>
         </div>
-        {busy && !medicines.length && <p className="muted small">جارٍ التحميل…</p>}
-        {!busy && !medicines.length && <p className="muted small">لا توجد أدوية مطابقة للبحث الحالي.</p>}
+        {busy && !medicines.length && <div className="state-box">جارٍ تحميل الأدوية…</div>}
+        {!busy && !medicines.length && <div className="state-box">لا توجد أدوية مطابقة للبحث الحالي.</div>}
         {medicines.length > 0 && (
           <div className="table-wrap table-mobile-cards">
             <table>
@@ -813,18 +875,20 @@ export default function Inventory() {
                 {medicines.map((medicine) => (
                   <tr key={medicine.id}>
                     <td data-label="الاسم">
-                      {medicine.name}
-                      {medicine.isActive === false && (
-                        <span className="badge badge-muted" style={{ marginInlineStart: '0.4rem' }}>
-                          مؤرشف
-                        </span>
-                      )}
+                      <span className="cell-value-group">
+                        <span>{medicine.name}</span>
+                        {medicine.isActive === false && <span className="badge badge-muted">مؤرشف</span>}
+                      </span>
                     </td>
                     <td data-label="علمي">{medicine.scientificName ?? '—'}</td>
                     <td data-label="الشكل">{medicine.form ?? '—'}</td>
                     <td data-label="المتاح">{medicine.availableUnits ?? 0}</td>
                     <td data-label="الحد">{medicine.reorderLevel ?? '—'}</td>
-                    <td data-label="أقرب صلاحية" dir="ltr">{medicine.nearestExpiry ?? '—'}</td>
+                    <td data-label="أقرب صلاحية">
+                      <span className="ltr-val" dir="ltr">
+                        {medicine.nearestExpiry ?? '—'}
+                      </span>
+                    </td>
                     <td data-label="دفعات">{medicine.batchCount ?? 0}</td>
                     {canWrite && (
                       <td data-label="إجراءات" className="td-actions">
@@ -867,7 +931,7 @@ export default function Inventory() {
         )}
       </section>
 
-      <section className="card" ref={batchSectionRef}>
+      <section className="card" id="inv-add-batch" ref={batchSectionRef}>
         <div className="card-head">
           <h2 className="section-title">إضافة دفعة (تشغيلة)</h2>
         </div>
@@ -964,12 +1028,12 @@ export default function Inventory() {
         </form>
       </section>
 
-      <section className="card">
+      <section className="card" id="inv-batches">
         <div className="card-head">
           <h2 className="section-title">الدفعات والصلاحية (مرتبة حسب FEFO)</h2>
           <span className="badge badge-muted">{batches.length}</span>
         </div>
-        {!busy && !batches.length && <p className="muted small">لا توجد دفعات مسجّلة بعد.</p>}
+        {!busy && !batches.length && <div className="state-box">لا توجد دفعات مسجّلة بعد.</div>}
         {batches.length > 0 && (
           <div className="table-wrap table-mobile-cards">
             <table>
@@ -989,20 +1053,18 @@ export default function Inventory() {
                   <tr key={batch.id}>
                     <td data-label="الدواء">{batch.medicineName ?? '—'}</td>
                     <td data-label="الدفعة">
-                      {batch.batchNumber ?? '—'}
-                      {batch.isFefoNext && (
-                        <span className="badge" style={{ marginInlineStart: '0.4rem' }}>
-                          FEFO
-                        </span>
-                      )}
-                      {batch.isActive === false && (
-                        <span className="badge badge-muted" style={{ marginInlineStart: '0.4rem' }}>
-                          مؤرشفة
-                        </span>
-                      )}
+                      <span className="cell-value-group">
+                        <span className="ltr-val" dir="ltr">{batch.batchNumber ?? '—'}</span>
+                        {batch.isFefoNext && <span className="badge">FEFO</span>}
+                        {batch.isActive === false && <span className="badge badge-muted">مؤرشفة</span>}
+                      </span>
                     </td>
                     <td data-label="الكمية">{batch.quantity ?? 0}</td>
-                    <td data-label="الصلاحية" dir="ltr">{batch.expiryDate ?? '—'}</td>
+                    <td data-label="الصلاحية">
+                      <span className="ltr-val" dir="ltr">
+                        {batch.expiryDate ?? '—'}
+                      </span>
+                    </td>
                     <td data-label="الحالة">
                       <span
                         className={
@@ -1056,7 +1118,7 @@ export default function Inventory() {
         )}
       </section>
 
-      <section className="card" ref={adjustSectionRef}>
+      <section className="card" id="inv-adjust" ref={adjustSectionRef}>
         <div className="card-head">
           <h2 className="section-title">تسجيل حركة على دفعة</h2>
         </div>
@@ -1133,30 +1195,84 @@ export default function Inventory() {
       </section>
 
       {editingMedicine && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="تعديل بيانات الدواء">
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="تعديل بيانات الدواء"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditingMedicine(null);
+          }}
+        >
           <div className="modal-card">
             <h3 className="section-title">تعديل دواء</h3>
             <form className="form" onSubmit={saveMedicineEdit}>
               <div className="field">
                 <label htmlFor="em-name">الاسم التجاري *</label>
-                <input
+                <DrugAutocompleteInput
                   id="em-name"
-                  className="input"
+                  token={token}
                   value={editingMedicine.name}
-                  onChange={(e) => setEditingMedicine({ ...editingMedicine, name: e.target.value })}
+                  onChange={(val) => setEditingMedicine((prev) => (prev ? { ...prev, name: val } : prev))}
+                  onSelectSuggestion={(item) =>
+                    setEditingMedicine((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            name: item.tradeName || item.scientificName || prev.name,
+                            scientificName: item.scientificName || item.activeIngredient || prev.scientificName,
+                            strength: item.strength || prev.strength || '',
+                            form: item.dosageForm || prev.form || '',
+                          }
+                        : prev,
+                    )
+                  }
                   required
                 />
               </div>
               <div className="field">
                 <label htmlFor="em-sci">الاسم العلمي</label>
-                <input
+                <DrugAutocompleteInput
                   id="em-sci"
-                  className="input"
+                  token={token}
                   value={editingMedicine.scientificName}
-                  onChange={(e) => setEditingMedicine({ ...editingMedicine, scientificName: e.target.value })}
+                  onChange={(val) => setEditingMedicine((prev) => (prev ? { ...prev, scientificName: val } : prev))}
+                  onSelectSuggestion={(item) =>
+                    setEditingMedicine((prev) =>
+                      prev
+                        ? {
+                            ...prev,
+                            scientificName: item.scientificName || item.activeIngredient || item.tradeName || prev.scientificName,
+                            strength: item.strength || prev.strength || '',
+                            form: item.dosageForm || prev.form || '',
+                          }
+                        : prev,
+                    )
+                  }
                 />
               </div>
               <div className="grid grid-2">
+                <div className="field">
+                  <label htmlFor="em-form">الشكل الدوائي</label>
+                  <input
+                    id="em-form"
+                    className="input"
+                    value={editingMedicine.form}
+                    onChange={(e) => setEditingMedicine({ ...editingMedicine, form: e.target.value })}
+                    placeholder="أقراص / شراب / كبسولات"
+                  />
+                </div>
+                <div className="field">
+                  <label htmlFor="em-strength">التركيز</label>
+                  <input
+                    id="em-strength"
+                    className="input"
+                    dir="ltr"
+                    value={editingMedicine.strength}
+                    onChange={(e) => setEditingMedicine({ ...editingMedicine, strength: e.target.value })}
+                    placeholder="500 mg"
+                  />
+                </div>
                 <div className="field">
                   <label htmlFor="em-reorder">حد إعادة الطلب</label>
                   <input
@@ -1203,7 +1319,15 @@ export default function Inventory() {
       )}
 
       {editingBatch && (
-        <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="تعديل بيانات الدفعة">
+        <div
+          className="modal-backdrop"
+          role="dialog"
+          aria-modal="true"
+          aria-label="تعديل بيانات الدفعة"
+          onClick={(e) => {
+            if (e.target === e.currentTarget) setEditingBatch(null);
+          }}
+        >
           <div className="modal-card">
             <h3 className="section-title">تعديل بيانات الدفعة</h3>
             <form className="form" onSubmit={saveBatchEdit}>

@@ -66,9 +66,14 @@ export default function Diagnostics() {
 
   return (
     <div className="grid">
-      <div className="card">
+      <div className="card page-header-card">
         <div className="card-head">
-          <h1 className="section-title">تشخيص الربط والصلاحيات</h1>
+          <div>
+            <h1 className="section-title">تشخيص الربط والصلاحيات</h1>
+            <p className="muted small" style={{ margin: 0 }}>
+              أداة مالك الصيدلية لفحص اتصال Supabase، حالة الجداول، وسياسات الأمان RLS.
+            </p>
+          </div>
           <div className="btn-row" style={{ margin: 0 }}>
             <button className="btn btn-primary" type="button" onClick={run} disabled={busy}>
               {busy ? 'جارٍ الفحص…' : 'إعادة الفحص'}
@@ -79,9 +84,17 @@ export default function Diagnostics() {
         {report && (
           <dl className="kv">
             <dt>المشروع</dt>
-            <dd dir="ltr">{report.project?.url || '—'}</dd>
+            <dd>
+              <span className="ltr-val" dir="ltr">
+                {report.project?.url || '—'}
+              </span>
+            </dd>
             <dt>وقت الفحص</dt>
-            <dd dir="ltr">{report.checkedAt}</dd>
+            <dd>
+              <span className="ltr-val" dir="ltr">
+                {report.checkedAt}
+              </span>
+            </dd>
             <dt>مفتاح الخدمة</dt>
             <dd>{report.connection?.usingServiceRole ? 'مستخدم على السيرفر' : 'غير مضبوط'}</dd>
             <dt>المفتاح العام</dt>
@@ -128,12 +141,18 @@ export default function Diagnostics() {
                   const colNames = report.schema?.tables?.[table.name]?.columnNames ?? [];
                   return (
                     <tr key={table.name}>
-                      <td data-label="الجدول" dir="ltr">{table.name}</td>
+                      <td data-label="الجدول">
+                        <span className="ltr-val" dir="ltr">
+                          {table.name}
+                        </span>
+                      </td>
                       <td data-label="موجود">{table.exists === null ? '—' : table.exists ? 'نعم' : 'لا'}</td>
                       <td data-label="أعمدة">{table.columnCount}</td>
                       <td data-label="صفوف">{table.rowCount ?? '—'}</td>
-                      <td data-label="ملاحظة" className="small col-wrap" dir="ltr">
-                        {table.error || (colNames.length ? colNames.join(', ') : '—')}
+                      <td data-label="ملاحظة" className="small col-wrap">
+                        <span className="ltr-val" dir="ltr">
+                          {table.error || (colNames.length ? colNames.join(', ') : '—')}
+                        </span>
                       </td>
                     </tr>
                   );
@@ -174,17 +193,27 @@ export default function Diagnostics() {
                     <tbody>
                       {tbl.columns.map((col) => (
                         <tr key={col.name}>
-                          <td data-label="العمود" dir="ltr">{col.name}</td>
-                          <td data-label="النوع" dir="ltr">{col.type}</td>
+                          <td data-label="العمود">
+                            <span className="ltr-val" dir="ltr">
+                              {col.name}
+                            </span>
+                          </td>
+                          <td data-label="النوع">
+                            <span className="ltr-val" dir="ltr">
+                              {col.type}
+                            </span>
+                          </td>
                           <td data-label="إلزامي">{col.required ? 'NOT NULL' : 'اختياري'}</td>
-                          <td data-label="القيود" dir="ltr" className="small col-wrap">
-                            {[
-                              col.primaryKey ? 'PK' : null,
-                              col.foreignKey ? 'FK' : null,
-                              col.enumValues?.length ? `ENUM(${col.enumValues.join(', ')})` : null,
-                            ]
-                              .filter(Boolean)
-                              .join(' • ') || '—'}
+                          <td data-label="القيود" className="small col-wrap">
+                            <span className="ltr-val" dir="ltr">
+                              {[
+                                col.primaryKey ? 'PK' : null,
+                                col.foreignKey ? 'FK' : null,
+                                col.enumValues?.length ? `ENUM(${col.enumValues.join(', ')})` : null,
+                              ]
+                                .filter(Boolean)
+                                .join(' • ') || '—'}
+                            </span>
                           </td>
                         </tr>
                       ))}
@@ -199,8 +228,9 @@ export default function Diagnostics() {
           </div>
           {report.safetyStorageCompat.sqlInspectionQuery && (
             <details style={{ marginTop: '0.8rem' }}>
-              <summary className="small" style={{ cursor: 'pointer', fontWeight: 600 }}>
-                استعلام SQL قرائي لفحص قيود CHECK في محرر Supabase (دون أي تعديل)
+              <summary className="details-summary-row small">
+                <span>استعلام SQL قرائي لفحص قيود CHECK في محرر Supabase (دون أي تعديل)</span>
+                <span className="details-chevron" aria-hidden="true">▾</span>
               </summary>
               <pre className="code" style={{ marginTop: '0.5rem' }}>
                 {report.safetyStorageCompat.sqlInspectionQuery}
@@ -232,7 +262,11 @@ export default function Diagnostics() {
                 <tbody>
                   {(report.rls.tables ?? []).map((row) => (
                     <tr key={row.table_name}>
-                      <td data-label="الجدول" dir="ltr">{row.table_name}</td>
+                      <td data-label="الجدول">
+                        <span className="ltr-val" dir="ltr">
+                          {row.table_name}
+                        </span>
+                      </td>
                       <td data-label="RLS">{row.rls_enabled ? 'مفعّل' : 'معطّل'}</td>
                       <td data-label="سياسات">{row.policy_count}</td>
                     </tr>
@@ -249,14 +283,20 @@ export default function Diagnostics() {
             <dt>اختبار الكتابة</dt>
             <dd>{report?.write?.ok ? 'ناجح (بدون بقايا)' : report?.write?.error || '—'}</dd>
             <dt>طريقة الاختبار</dt>
-            <dd dir="ltr">{report?.write?.method || '—'}</dd>
+            <dd>
+              <span className="ltr-val" dir="ltr">
+                {report?.write?.method || '—'}
+              </span>
+            </dd>
             <dt>قراءة كهوية المستخدم</dt>
-            <dd dir="ltr">
-              {report?.permissions?.userScopedReads
-                ? Object.entries(report.permissions.userScopedReads)
-                    .map(([table, value]) => `${table}: ${value.rowsVisible ?? value.denied ? 'ممنوع' : value.error ?? '—'}`)
-                    .join(' | ')
-                : '—'}
+            <dd>
+              <span className="ltr-val" dir="ltr">
+                {report?.permissions?.userScopedReads
+                  ? Object.entries(report.permissions.userScopedReads)
+                      .map(([table, value]) => `${table}: ${value.rowsVisible ?? value.denied ? 'ممنوع' : value.error ?? '—'}`)
+                      .join(' | ')
+                  : '—'}
+              </span>
             </dd>
             <dt>المجهول محجوب</dt>
             <dd>{report?.permissions?.anonymousBlockedFromDiagnostics ? 'نعم' : 'غير مؤكد'}</dd>

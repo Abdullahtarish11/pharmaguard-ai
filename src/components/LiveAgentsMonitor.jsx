@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { api } from '../api.js';
-import { formatDate } from '../labels.js';
+import { formatDate, formatDrugDisplay, formatSeverity } from '../labels.js';
 
 function formatClock(iso) {
   if (!iso) return '—';
@@ -26,7 +26,10 @@ export default function LiveAgentsMonitor({
   token,
   canRun = false,
   showDetails = false,
+  showSafetyTable = true,
+  showFefoTable = true,
   onLiveSweep = null,
+  onStateChange = null,
 }) {
   const [streamStatus, setStreamStatus] = useState('connecting');
   const [scheduler, setScheduler] = useState(null);
@@ -38,8 +41,11 @@ export default function LiveAgentsMonitor({
   const [sweepError, setSweepError] = useState(null);
   const [showReport, setShowReport] = useState(false);
   const [nowMs, setNowMs] = useState(() => Date.now());
+
   const onLiveSweepRef = useRef(onLiveSweep);
   onLiveSweepRef.current = onLiveSweep;
+  const onStateChangeRef = useRef(onStateChange);
+  onStateChangeRef.current = onStateChange;
 
   useEffect(() => {
     const ticker = setInterval(() => setNowMs(Date.now()), 1000);
@@ -62,6 +68,7 @@ export default function LiveAgentsMonitor({
           if (payload?.pharmacy) {
             setLatest((prev) => {
               if (!prev?.audit?.agents?.safety_agent) return prev;
+              const se = payload.telemetry?.searchEngine ?? {};
               return {
                 ...prev,
                 audit: {
@@ -76,9 +83,12 @@ export default function LiveAgentsMonitor({
                         lastCheckedAt: payload.pharmacy?.lastCheckedAt ?? null,
                         lastError: payload.pharmacy?.lastError ?? null,
                         documentedInteractionsCount: payload.pharmacy?.counts?.documented_interaction ?? 0,
-                        documentedWarningsCount: payload.pharmacy?.counts?.documented_warning ?? 0,
+                        documentedWarningsCount: payload.pharmacy?.singleMedicineWarningsCount ?? 0,
+                        pairWarningsCount: payload.pharmacy?.counts?.documented_warning ?? 0,
                         counts: payload.pharmacy?.counts ?? null,
-                        searchEngineStatus: payload.telemetry?.searchEngine?.status ?? 'not_configured',
+                        searchEngineConfigured: Boolean(se.configured),
+                        searchEngineStatus: se.status ?? 'not_configured',
+                        searchEngineStatusLabel: se.statusLabel ?? 'غير مُعد',
                       },
                     },
                   },
@@ -162,8 +172,28 @@ export default function LiveAgentsMonitor({
   const watchSeconds = scheduler?.watchIntervalSeconds ?? 30;
   const isScanning = Boolean(scanningInfo || scheduler?.running || sweepBusy);
 
+  useEffect(() => {
+    onStateChangeRef.current?.({
+      streamStatus,
+      scheduler,
+      latest,
+      liveFeed,
+      activeAgent,
+      isScanning,
+      countdownSec,
+      runNow,
+    });
+  }, [streamStatus, scheduler, latest, liveFeed, activeAgent, isScanning, countdownSec]);
+
+  const searchLabel = safetyAgent?.externalResearch?.searchEngineConfigured
+    ? (safetyAgent.externalResearch.searchEngineStatusLabel || 'مُعد')
+    : 'غير مُعد';
+
+  const fefoRows = audit?.fefoTop ?? [];
+  const conflictRows = safetyAgent?.conflicts ?? [];
+
   return (
-    <section className="card live-monitor-card">
+    <section className="card live-monitor-card" id="live-agents">
       <div className="card-head">
         <div>
           <h2 className="section-title" style={{ marginBottom: '0.2rem' }}>
@@ -198,7 +228,14 @@ export default function LiveAgentsMonitor({
         </div>
       </div>
 
-      {sweepError && <div className="alert alert-error">{sweepError}</div>}
+      {sweepError && (
+        <div className="alert alert-error" style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+          <span>{sweepError}</span>
+          <button type="button" className="btn btn-ghost btn-sm" onClick={runNow} disabled={!canRun || sweepBusy}>
+            إعادة المحاولة
+          </button>
+        </div>
+      )}
 
       <div className="grid grid-3" style={{ marginTop: '0.5rem' }}>
         <div className="stat">
@@ -229,7 +266,7 @@ export default function LiveAgentsMonitor({
           <span>ملخص الرصد الحالي</span>
           <strong style={{ fontSize: '1rem' }}>
             {invAgent
-              ? `${invAgent.alertsDetected} تنبيه • ${safetyAgent?.inventoryConflictsCount ?? 0} تداخل`
+              ? `${invAgent.alertsDetected} تنبيه • ${safetyAgent?.inventoryConflictsCount ?? 0} تداخل محلي`
               : '—'}
           </strong>
           <span className="hint">
@@ -292,10 +329,10 @@ export default function LiveAgentsMonitor({
             <>
               <span className="small">قاعدة التداخلات: {safetyAgent.interactionsCatalogRows} سجلًا</span>
               <span className="small">
-                تداخلات موثقة بالمخزون: {safetyAgent.inventoryConflictsCount} (مصادر رسمية: {safetyAgent.externalResearch?.documentedInteractionsCount ?? 0})
+                أزواج محلية: {safetyAgent.inventoryConflictsCount} • مصادر رسمية: {safetyAgent.externalResearch?.documentedInteractionsCount ?? 0}
               </span>
               <span className="hint">
-                المصادر: {safetyAgent.externalResearch?.workerStatus ?? 'مفعّل'} • تحذيرات: {safetyAgent.externalResearch?.documentedWarningsCount ?? 0} • البحث الشامل: {safetyAgent.externalResearch?.searchEngineStatus === 'configured' ? 'مُعد' : 'غير مُعد'}
+                المصادر: {safetyAgent.externalResearch?.workerStatus ?? 'مفعّل'} • تحذيرات فردية: {safetyAgent.externalResearch?.documentedWarningsCount ?? 0} • البحث الإضافي: {searchLabel}
               </span>
             </>
           ) : (
@@ -324,12 +361,12 @@ export default function LiveAgentsMonitor({
         </div>
       </div>
 
-      {safetyAgent?.conflicts?.length > 0 && (
+      {showSafetyTable && conflictRows.length > 0 && (
         <div style={{ marginTop: '0.9rem' }}>
           {!showDetails ? (
             <div className="alert alert-warn" style={{ marginBottom: 0 }}>
               <strong>تنبيه وكيل السلامة:</strong> رُصد {safetyAgent.inventoryConflictsCount} تداخلًا بين أدوية متوفرة في مخزونك
-              {' '}({safetyAgent.conflicts.slice(0, 3).map((c) => `${c.medicineA?.name} × ${c.medicineB?.name}`).join(' ، ')}).
+              {' '}({conflictRows.slice(0, 3).map((c) => `${c.medicineA?.name} × ${c.medicineB?.name}`).join(' ، ')}).
               {' '}
               <Link to="/app/agent" style={{ textDecoration: 'underline', fontWeight: 700 }}>
                 عرض التفاصيل الكاملة
@@ -347,24 +384,21 @@ export default function LiveAgentsMonitor({
                   </tr>
                 </thead>
                 <tbody>
-                  {safetyAgent.conflicts.slice(0, 12).map((c, idx) => (
-                    <tr key={`${c.medicineA?.id}-${c.medicineB?.id}-${idx}`}>
-                      <td data-label="الدواء الأول">{c.medicineA?.name ?? '—'}</td>
-                      <td data-label="الدواء الثاني">{c.medicineB?.name ?? '—'}</td>
-                      <td data-label="الشدة">
-                        <span
-                          className={
-                            ['critical', 'high', 'major', 'severe'].includes(String(c.severity ?? '').toLowerCase())
-                              ? 'badge badge-danger'
-                              : 'badge badge-warn'
-                          }
-                        >
-                          {c.severity ?? '—'}
-                        </span>
-                      </td>
-                      <td data-label="تفاصيل التداخل" className="small col-wrap">{c.description ?? `${c.drugA} + ${c.drugB}`}</td>
-                    </tr>
-                  ))}
+                  {conflictRows.map((c) => {
+                    const sev = formatSeverity(c.severity);
+                    const medA = formatDrugDisplay(c.medicineA);
+                    const medB = formatDrugDisplay(c.medicineB);
+                    return (
+                      <tr key={c.pairKey || `${c.medicineA?.id}-${c.medicineB?.id}`}>
+                        <td data-label="الدواء الأول">{medA.unified}</td>
+                        <td data-label="الدواء الثاني">{medB.unified}</td>
+                        <td data-label="الشدة">
+                          <span className={sev.badgeClass}>{sev.label}</span>
+                        </td>
+                        <td data-label="تفاصيل التداخل" className="small col-wrap">{c.description ?? `${c.drugA} + ${c.drugB}`}</td>
+                      </tr>
+                    );
+                  })}
                 </tbody>
               </table>
             </div>
@@ -387,7 +421,7 @@ export default function LiveAgentsMonitor({
                 <div key={item.id} className="live-feed-item">
                   <div className="live-feed-meta">
                     <span className={badge.className}>{badge.label}</span>
-                    <span className="muted small" dir="ltr">
+                    <span className="muted small ltr-val" dir="ltr">
                       {formatClock(item.at)}
                     </span>
                     <span className="small" style={{ fontWeight: 600 }}>
@@ -406,10 +440,10 @@ export default function LiveAgentsMonitor({
         )}
       </div>
 
-      {showDetails && audit?.fefoTop?.length > 0 && (
+      {showDetails && showFefoTable && fefoRows.length > 0 && (
         <div style={{ marginTop: '1rem' }}>
           <h3 className="section-title" style={{ fontSize: '0.95rem' }}>
-            أولوية الصرف المراقبة وفق FEFO ({audit.fefoTop.length})
+            أولوية الصرف المراقبة وفق FEFO ({fefoRows.length})
           </h3>
           <div className="table-wrap table-mobile-cards">
             <table>
@@ -423,11 +457,19 @@ export default function LiveAgentsMonitor({
                 </tr>
               </thead>
               <tbody>
-                {audit.fefoTop.slice(0, 8).map((row) => (
+                {fefoRows.map((row) => (
                   <tr key={row.medicineId}>
-                    <td data-label="الدواء">{row.medicineName}</td>
-                    <td data-label="أول دفعة" dir="ltr">{row.firstBatch ?? '—'}</td>
-                    <td data-label="تاريخ الانتهاء" dir="ltr">{row.firstExpiry ? formatDate(row.firstExpiry) : '—'}</td>
+                    <td data-label="الدواء">{row.unifiedName || row.medicineName}</td>
+                    <td data-label="أول دفعة">
+                      <span className="ltr-val" dir="ltr">
+                        {row.firstBatch ?? '—'}
+                      </span>
+                    </td>
+                    <td data-label="تاريخ الانتهاء">
+                      <span className="ltr-val" dir="ltr">
+                        {row.firstExpiry ? formatDate(row.firstExpiry) : '—'}
+                      </span>
+                    </td>
                     <td data-label="الكمية">{row.firstQuantity}</td>
                     <td data-label="الدفعات الصالحة">{row.validBatches}</td>
                   </tr>

@@ -8,10 +8,20 @@
  */
 
 import { CLINICAL_DISCLAIMER } from './constants.js';
+import { severityArabicLabel } from './severity.js';
 import {
   runAutonomousPairResearch,
   runAutonomousSingleResearch,
 } from './researchAgent.js';
+
+function formatUnifiedDrugLabel(tradeName, scientificOrIngredient) {
+  const trade = String(tradeName ?? '').trim();
+  const sci = String(scientificOrIngredient ?? '').trim();
+  if (!sci) return trade || '—';
+  if (!trade) return sci;
+  if (trade.toLowerCase().includes(sci.toLowerCase())) return trade;
+  return `${trade} (${sci})`;
+}
 
 /**
  * يحلل دواءً واحدًا من حيث: توحيد الهوية، التركيز/الشكل، وتحذيرات الجرعة/العمر/الحالة/الحساسية
@@ -105,18 +115,37 @@ export async function analyzeDrugPair(
     resolveDns,
   });
 
-  const { identityA, identityB, signals, documentedSeverity, singleWarnings, arabicSummary, webResults, researchTrace } = res;
+  const {
+    identityA,
+    identityB,
+    signals,
+    documentedSeverity,
+    documentedSeverityLabel,
+    singleWarnings,
+    arabicSummary,
+    webResults,
+    researchTrace,
+  } = res;
+
+  const inventoryPairKey =
+    identityA.medicineId && identityB.medicineId
+      ? [String(identityA.medicineId), String(identityB.medicineId)].sort().join('::')
+      : null;
+  const sciA = identityA.primaryIngredient || identityA.originalScientificName || null;
+  const sciB = identityB.primaryIngredient || identityB.originalScientificName || null;
 
   return {
     pairKey: [identityA.primaryIngredient || signals.labelA, identityB.primaryIngredient || signals.labelB]
       .map((s) => String(s).toLowerCase())
       .sort()
       .join('::'),
+    inventoryPairKey,
     medicineA: {
       id: identityA.medicineId,
       name: signals.labelA,
       scientificName: identityA.originalScientificName,
       primaryIngredient: identityA.primaryIngredient,
+      unifiedName: formatUnifiedDrugLabel(signals.labelA, sciA),
       rxcui: identityA.rxnorm?.rxcui ?? null,
     },
     medicineB: {
@@ -124,12 +153,14 @@ export async function analyzeDrugPair(
       name: signals.labelB,
       scientificName: identityB.originalScientificName,
       primaryIngredient: identityB.primaryIngredient,
+      unifiedName: formatUnifiedDrugLabel(signals.labelB, sciB),
       rxcui: identityB.rxnorm?.rxcui ?? null,
     },
     sameActiveIngredient: Boolean(signals.sharedIngredient),
     sharedIngredient: signals.sharedIngredient,
     classification: signals.classification,
     documentedSeverity,
+    documentedSeverityLabel: documentedSeverityLabel ?? (documentedSeverity ? severityArabicLabel(documentedSeverity) : null),
     arabicSummary,
     evidences: signals.evidences,
     evidenceGroups: {

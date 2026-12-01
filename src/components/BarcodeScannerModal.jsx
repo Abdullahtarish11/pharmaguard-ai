@@ -112,7 +112,15 @@ export default function BarcodeScannerModal({ open, title = 'مسح البارك
   }
 
   return (
-    <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label={title}>
+    <div
+      className="modal-backdrop"
+      role="dialog"
+      aria-modal="true"
+      aria-label={title}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
+    >
       <div className="modal-card scanner-modal">
         <div className="card-head">
           <h3 className="section-title">{title}</h3>

@@ -81,8 +81,13 @@ function getPharmacyStore(pharmacyId) {
   return resultsByPharmacy.get(k);
 }
 
+function pairFindingIdentity(finding) {
+  return finding?.inventoryPairKey || finding?.pairKey;
+}
+
 function upsertPairFinding(store, finding) {
-  const existingIdx = store.pairFindings.findIndex((f) => f.pairKey === finding.pairKey);
+  const targetKey = pairFindingIdentity(finding);
+  const existingIdx = store.pairFindings.findIndex((f) => pairFindingIdentity(f) === targetKey);
   if (existingIdx >= 0) {
     store.pairFindings[existingIdx] = finding;
   } else {
@@ -547,11 +552,18 @@ export function getSafetyStatusForPharmacy(pharmacyId = null) {
     const code = finding?.classification?.code;
     if (code && code in counts) counts[code] += 1;
   }
+
+  let singleMedicineWarningsCount = 0;
+  let singleMedicineWithWarningsCount = 0;
   for (const single of store.medicineWarnings) {
     if (single?.classification?.code === SAFETY_CLASSIFICATION.DOCUMENTED_WARNING.code) {
-      counts.documented_warning += single.warnings?.length ?? 1;
+      singleMedicineWithWarningsCount += 1;
+      singleMedicineWarningsCount += single.warnings?.length ?? 1;
     }
   }
+
+  const pairFindings = store.pairFindings.slice(0, MAX_FINDINGS);
+  const medicineWarnings = store.medicineWarnings.slice(0, MAX_FINDINGS);
 
   return {
     worker: {
@@ -569,8 +581,11 @@ export function getSafetyStatusForPharmacy(pharmacyId = null) {
       pairsChecked: store.pairsChecked,
       coverage: store.coverage,
       counts,
-      pairFindings: store.pairFindings.slice(0, 25),
-      medicineWarnings: store.medicineWarnings.slice(0, 25),
+      totalPairFindings: store.pairFindings.length,
+      singleMedicineWarningsCount,
+      singleMedicineWithWarningsCount,
+      pairFindings,
+      medicineWarnings,
       errorsLog: store.errorsLog.slice(0, 10),
     },
   };

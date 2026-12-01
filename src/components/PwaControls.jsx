@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { createPortal } from 'react-dom';
 
 export function usePWAInstall() {
   const [deferredPrompt, setDeferredPrompt] = useState(null);
@@ -73,23 +74,32 @@ export function PWAInstallButton() {
         <button className="btn btn-ghost btn-sm" type="button" onClick={() => setShowIOSGuide(true)}>
           تثبيت على iOS
         </button>
-        {showIOSGuide && (
-          <div className="modal-backdrop" role="dialog" aria-modal="true" aria-label="تثبيت التطبيق على iPhone">
-            <div className="modal-card">
-              <h3 className="section-title">تثبيت PharmaGuard على iPhone / iPad</h3>
-              <ol className="steps">
-                <li>اضغط على زر المشاركة (Share) في شريط Safari.</li>
-                <li>اختر «إضافة إلى الشاشة الرئيسية» (Add to Home Screen).</li>
-                <li>اضغط «إضافة» ليظهر التطبيق كأيقونة مستقلة.</li>
-              </ol>
-              <div className="btn-row">
-                <button className="btn btn-primary" type="button" onClick={() => setShowIOSGuide(false)}>
-                  فهمت
-                </button>
+        {showIOSGuide &&
+          typeof document !== 'undefined' &&
+          createPortal(
+            <div
+              className="modal-backdrop"
+              role="dialog"
+              aria-modal="true"
+              aria-label="تثبيت التطبيق على iPhone"
+              onClick={() => setShowIOSGuide(false)}
+            >
+              <div className="modal-card" onClick={(event) => event.stopPropagation()}>
+                <h3 className="section-title">تثبيت PharmaGuard على iPhone / iPad</h3>
+                <ol className="steps">
+                  <li>اضغط على زر المشاركة (Share) في شريط Safari.</li>
+                  <li>اختر «إضافة إلى الشاشة الرئيسية» (Add to Home Screen).</li>
+                  <li>اضغط «إضافة» ليظهر التطبيق كأيقونة مستقلة.</li>
+                </ol>
+                <div className="btn-row">
+                  <button className="btn btn-primary" type="button" onClick={() => setShowIOSGuide(false)}>
+                    فهمت
+                  </button>
+                </div>
               </div>
-            </div>
-          </div>
-        )}
+            </div>,
+            document.body,
+          )}
       </>
     );
   }

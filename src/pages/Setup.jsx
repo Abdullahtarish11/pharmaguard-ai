@@ -67,8 +67,11 @@ export default function Setup() {
 
   return (
     <div className="grid">
-      <div className="card form-card-narrow">
+      <div className="card page-header-card form-card-narrow">
         <h1 className="section-title">تهيئة أول مالك للصيدلية</h1>
+        <p className="muted small" style={{ marginBottom: '1rem' }}>
+          تُستخدم هذه الخطوة مرة واحدة فقط لإنشاء الصيدلية وحساب المالك الأول باستخدام رمز التهيئة السري.
+        </p>
 
         {status && (
           <div className={ownerExists ? 'alert alert-warn' : 'alert'}>
@@ -76,8 +79,10 @@ export default function Setup() {
             {ownerExists ? 'مالك موجود' : canBootstrap ? 'جاهز للتهيئة' : 'غير جاهز'}
             {reason && <div className="small">{reason}</div>}
             {status.detail && (
-              <div className="small" dir="ltr">
-                {status.detail}
+              <div className="small">
+                <span className="ltr-val" dir="ltr">
+                  {status.detail}
+                </span>
               </div>
             )}
           </div>
@@ -85,7 +90,11 @@ export default function Setup() {
         {error && <div className="alert alert-error">{error}</div>}
         {created && (
           <div className="alert alert-success">
-            تم إنشاء حساب المالك {created.owner?.email}. <Link to="/login">سجّل الدخول الآن</Link>.
+            تم إنشاء حساب المالك{' '}
+            <span className="ltr-val" dir="ltr">
+              {created.owner?.email}
+            </span>
+            . <Link to="/login">سجّل الدخول الآن</Link>.
             <div className="small">الصيدلية: {created.pharmacy?.name}</div>
           </div>
         )}
@@ -110,6 +119,7 @@ export default function Setup() {
             <input
               id="fullName"
               className="input"
+              placeholder="مثال: د. أحمد العتيبي"
               value={form.fullName}
               onChange={update('fullName')}
               required
@@ -125,6 +135,7 @@ export default function Setup() {
               type="email"
               dir="ltr"
               autoComplete="email"
+              placeholder="owner@pharmacy.com"
               value={form.email}
               onChange={update('email')}
               required
@@ -145,12 +156,14 @@ export default function Setup() {
               required
               disabled={busy || ownerExists}
             />
+            <span className="hint">8 أحرف على الأقل.</span>
           </div>
           <div className="field">
             <label htmlFor="pharmacyName">اسم الصيدلية</label>
             <input
               id="pharmacyName"
               className="input"
+              placeholder="مثال: صيدلية الشفاء الحديثة"
               value={form.pharmacyName}
               onChange={update('pharmacyName')}
               required

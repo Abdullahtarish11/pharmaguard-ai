@@ -12,37 +12,60 @@ const MIN_SPACING_MS = 380;
 
 const cache = new Map();
 let lastRequestAt = 0;
+let rateLimitChain = Promise.resolve();
 
 export function clearPubMedCache() {
   cache.clear();
 }
 
-async function waitForRateLimit() {
-  const now = Date.now();
-  const elapsed = now - lastRequestAt;
-  if (elapsed < MIN_SPACING_MS) {
-    await new Promise((resolve) => setTimeout(resolve, MIN_SPACING_MS - elapsed));
+function waitForRateLimit() {
+  const scheduled = rateLimitChain.then(async () => {
+    const now = Date.now();
+    const elapsed = now - lastRequestAt;
+    if (elapsed < MIN_SPACING_MS) {
+      await new Promise((resolve) => setTimeout(resolve, MIN_SPACING_MS - elapsed));
+    }
+    lastRequestAt = Date.now();
+  });
+  rateLimitChain = scheduled.catch(() => {});
+  return scheduled;
+}
+
+async function fetchWithPubMedRetry(url, headers, fetchImpl = fetch) {
+  const maxAttempts = fetchImpl === fetch ? 2 : 1;
+  let lastError = null;
+  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    if (fetchImpl === fetch) await waitForRateLimit();
+    const res = await fetchImpl(url, {
+      headers,
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    });
+    if (res.ok) return res;
+    if ([429, 502, 503, 504].includes(res.status) && attempt + 1 < maxAttempts) {
+      await new Promise((resolve) => setTimeout(resolve, 650 * (attempt + 1)));
+      continue;
+    }
+    lastError = new Error(`PubMed HTTP ${res.status}`);
+    break;
   }
-  lastRequestAt = Date.now();
+  throw lastError ?? new Error('PubMed request failed');
 }
 
 async function fetchPubMedJson(url, fetchImpl = fetch) {
-  if (fetchImpl === fetch) await waitForRateLimit();
-  const res = await fetchImpl(url, {
-    headers: { Accept: 'application/json', 'User-Agent': 'PharmaGuardAI/1.0' },
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
-  if (!res.ok) throw new Error(`PubMed HTTP ${res.status}`);
+  const res = await fetchWithPubMedRetry(
+    url,
+    { Accept: 'application/json', 'User-Agent': 'PharmaGuardAI/1.0' },
+    fetchImpl,
+  );
   return res.json();
 }
 
 async function fetchPubMedText(url, fetchImpl = fetch) {
-  if (fetchImpl === fetch) await waitForRateLimit();
-  const res = await fetchImpl(url, {
-    headers: { Accept: 'application/xml, text/xml', 'User-Agent': 'PharmaGuardAI/1.0' },
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
-  });
-  if (!res.ok) throw new Error(`PubMed HTTP ${res.status}`);
+  const res = await fetchWithPubMedRetry(
+    url,
+    { Accept: 'application/xml, text/xml', 'User-Agent': 'PharmaGuardAI/1.0' },
+    fetchImpl,
+  );
   return res.text();
 }
 

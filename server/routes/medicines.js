@@ -14,6 +14,7 @@ import {
 } from '../inventory.js';
 import { notifyInventoryChange } from '../agentSweep.js';
 import { notifySafetyMedicineChange } from '../safety/worker.js';
+import { searchDrugAutocomplete } from '../safety/autocomplete.js';
 
 const router = express.Router();
 
@@ -30,6 +31,49 @@ function sanitizeFilter(value) {
     .replace(/\s+/g, ' ')
     .trim();
 }
+
+/** البحث والاقتراح التلقائي لأسماء الأدوية (المخزون + RxNorm + القاموس الطبي الثنائي). */
+router.get(
+  '/autocomplete',
+  requireUser,
+  requireRole(ROLE.OWNER, ROLE.PHARMACIST, ROLE.INVENTORY),
+  asyncHandler(async (req, res) => {
+    const rawQuery = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+    if (!rawQuery) {
+      return res.json({
+        query: '',
+        suggestions: [],
+        meta: { total: 0, inventoryCount: 0, rxnormCount: 0, rxnormStatus: 'idle' },
+      });
+    }
+    if (rawQuery.length > 100) {
+      return httpError(res, 400, 'query_too_long', 'مصطلح البحث يجب ألا يتجاوز 100 حرف.');
+    }
+
+    const parsedLimit = Number(req.query.limit);
+    const maxResults = Number.isFinite(parsedLimit) ? Math.min(Math.max(Math.trunc(parsedLimit), 1), 20) : 10;
+
+    const admin = getAdmin();
+    let columns = null;
+    let canQueryInventory = false;
+    if (admin) {
+      columns = await inventoryColumns();
+      if (!columns.schemaOk || columns.tables?.medicines) {
+        const scope = requirePharmacy(columns, 'medicines', req.auth.profile);
+        canQueryInventory = scope.ok;
+      }
+    }
+
+    const result = await searchDrugAutocomplete(rawQuery, {
+      admin: canQueryInventory ? admin : null,
+      columns: canQueryInventory ? columns : null,
+      profile: req.auth.profile,
+      maxResults,
+    });
+
+    return res.json(result);
+  }),
+);
 
 /** قائمة الأدوية مع البحث والكميات المحسوبة من الدفعات. */
 router.get(

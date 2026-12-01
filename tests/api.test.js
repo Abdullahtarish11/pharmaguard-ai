@@ -109,6 +109,7 @@ test('المسارات المحمية ترفض الطلبات بدون جلسة'
     ['POST', '/api/auth/profile', { fullName: 'x', role: 'owner' }],
     ['PATCH', '/api/staff/u1', { linkToMyPharmacy: true }],
     ['GET', '/api/medicines'],
+    ['GET', '/api/medicines/autocomplete?q=sim'],
     ['POST', '/api/medicines', { name: 'test' }],
     ['POST', '/api/medicines/import', { medicines: [{ name: 'test' }] }],
     ['PATCH', '/api/medicines/m1', { name: 'test2' }],

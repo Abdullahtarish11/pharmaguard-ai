@@ -50,14 +50,17 @@ export default function Register() {
   }
 
   return (
-    <div className="grid grid-2">
-      <div className="card">
+    <div className="grid grid-2 auth-grid">
+      <div className="card page-header-card">
         <h1 className="section-title">إنشاء حساب موظف</h1>
+        <p className="muted small" style={{ marginBottom: '1rem' }}>
+          أدخل بياناتك واختر دورك الوظيفي، وبعد التسجيل سيربطك مالك الصيدلية بفريق العمل.
+        </p>
 
         {!ready && (
           <div className="alert alert-warn">
-            أضف <span dir="ltr">SUPABASE_URL</span> و <span dir="ltr">SUPABASE_ANON_KEY</span> في Settings →
-            Environment variables ثم أعد تحميل الصفحة.
+            أضف <span className="ltr-val" dir="ltr">SUPABASE_URL</span> و{' '}
+            <span className="ltr-val" dir="ltr">SUPABASE_ANON_KEY</span> في Settings → Environment variables ثم أعد تحميل الصفحة.
           </div>
         )}
         {session && (
@@ -74,6 +77,7 @@ export default function Register() {
             <input
               id="fullName"
               className="input"
+              placeholder="مثال: د. سارة المنصور"
               value={fullName}
               onChange={(event) => setFullName(event.target.value)}
               required
@@ -89,6 +93,7 @@ export default function Register() {
               type="email"
               dir="ltr"
               autoComplete="email"
+              placeholder="staff@pharmacy.com"
               value={email}
               onChange={(event) => setEmail(event.target.value)}
               required
@@ -135,12 +140,15 @@ export default function Register() {
 
       <div className="card">
         <h2 className="section-title">هل أنت مالك الصيدلية؟</h2>
+        <p className="muted small">
+          إذا كانت الصيدلية جديدة ولم يُنشأ حساب المالك الأول بعد، استخدم صفحة التهيئة برمز التهيئة السري.
+        </p>
         <div className="btn-row btn-row-mobile-stack">
           <Link className="btn btn-ghost" to="/setup">
             فتح صفحة التهيئة
           </Link>
           <Link className="btn btn-soft" to="/login">
-            لدي حساب
+            لدي حساب بالفعل
           </Link>
         </div>
       </div>

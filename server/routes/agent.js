@@ -13,12 +13,15 @@ import {
   subscribeAgentEvents,
 } from '../agentSweep.js';
 import { analyzeDrugPair, analyzeSingleMedicine } from '../safety/analyzer.js';
+import { severityArabicLabel } from '../safety/severity.js';
 import { getProbedSourcesTelemetry } from '../safety/sources/index.js';
 import {
   executeSafetyResearchTask,
   getSafetyStatusForPharmacy,
 } from '../safety/worker.js';
 import { inspectSafetyStorageCompatibility } from '../safety/storageCompat.js';
+import { analyzeQuestion, resolveInventoryMedicines } from '../agent/nlu.js';
+import { orchestrateAgentQuery } from '../agent/orchestrator.js';
 import {
   inventoryColumns,
   shapeMedicine,
@@ -72,41 +75,82 @@ const STOP_WORDS = new Set([
 ]);
 
 export function detectIntent(text) {
-  const normalized = String(text ?? '').toLowerCase();
-  for (const intent of INTENTS) {
-    if (intent.words.some((word) => normalized.includes(word))) return intent.id;
-  }
-  return 'general';
+  const analysis = analyzeQuestion(text, {});
+  return analysis.backCompatIntent;
 }
 
 export function agentForIntent(intent) {
-  if (intent === 'interaction') return AGENT_META.safety_agent;
-  if (intent === 'shortage' || intent === 'expiry' || intent === 'stock' || intent === 'fefo') {
+  if (intent === 'interaction' || intent === 'interaction_explanation') return AGENT_META.safety_agent;
+  if (intent === 'shortage' || intent === 'expiry' || intent === 'stock' || intent === 'fefo' || intent === 'batch_comparison') {
     return AGENT_META.inventory_agent;
   }
   return AGENT_META.analytics_agent;
 }
 
+async function fetchAllContextRows(buildQuery, pageSize = 1000, maxPages = 10) {
+  if (typeof buildQuery().range !== 'function') {
+    return buildQuery();
+  }
+  const all = [];
+  for (let page = 0; page < maxPages; page += 1) {
+    const from = page * pageSize;
+    const to = from + pageSize - 1;
+    const { data, error } = await buildQuery().range(from, to);
+    if (error) return { data: all, error };
+    const chunk = data ?? [];
+    all.push(...chunk);
+    if (chunk.length < pageSize) break;
+  }
+  return { data: all, error: null };
+}
+
 async function loadContext(admin, columns, profile) {
   const reads = {};
-  let medQuery = admin.from('medicines').select('*').limit(2000);
-  medQuery = scopeToPharmacy(medQuery, columns, 'medicines', profile);
-  reads.medicines = await medQuery;
+  reads.medicines = await fetchAllContextRows(() => {
+    let medQuery = admin.from('medicines').select('*');
+    return scopeToPharmacy(medQuery, columns, 'medicines', profile);
+  });
 
-  let batchQuery = admin.from('inventory_batches').select('*').limit(4000);
-  batchQuery = scopeToPharmacy(batchQuery, columns, 'batches', profile);
-  reads.batches = await batchQuery;
+  reads.batches = await fetchAllContextRows(() => {
+    let batchQuery = admin.from('inventory_batches').select('*');
+    return scopeToPharmacy(batchQuery, columns, 'batches', profile);
+  });
 
-  let moveQuery = admin.from('stock_movements').select('*').limit(500);
-  moveQuery = scopeToPharmacy(moveQuery, columns, 'movements', profile);
-  if (columns.movements.createdAt) moveQuery = moveQuery.order(columns.movements.createdAt, { ascending: false });
-  reads.movements = await moveQuery;
+  reads.movements = await fetchAllContextRows(
+    () => {
+      let moveQuery = admin.from('stock_movements').select('*');
+      moveQuery = scopeToPharmacy(moveQuery, columns, 'movements', profile);
+      if (columns.movements.createdAt) moveQuery = moveQuery.order(columns.movements.createdAt, { ascending: false });
+      return moveQuery;
+    },
+    1000,
+    4,
+  );
+
+  let storedAlerts = [];
+  if (columns.alerts?.id) {
+    let alertQuery = admin.from('inventory_alerts').select('*').limit(300);
+    alertQuery = scopeToPharmacy(alertQuery, columns, 'alerts', profile);
+    if (columns.alerts.createdAt) alertQuery = alertQuery.order(columns.alerts.createdAt, { ascending: false });
+    const alertRes = await alertQuery;
+    if (!alertRes.error && Array.isArray(alertRes.data)) {
+      storedAlerts = alertRes.data.map((row) => ({
+        id: row[columns.alerts.id] ?? null,
+        type: columns.alerts.type ? row[columns.alerts.type] ?? null : null,
+        severity: columns.alerts.severity ? row[columns.alerts.severity] ?? null : null,
+        message: columns.alerts.message ? row[columns.alerts.message] ?? null : null,
+        isResolved: columns.alerts.resolved ? Boolean(row[columns.alerts.resolved]) : false,
+        createdAt: columns.alerts.createdAt ? row[columns.alerts.createdAt] ?? null : null,
+      }));
+    }
+  }
 
   const now = new Date();
   return {
     medicines: reads.medicines.error ? [] : (reads.medicines.data ?? []).map((row) => shapeMedicine(row, columns.medicines)),
     batches: reads.batches.error ? [] : (reads.batches.data ?? []).map((row) => shapeBatch(row, columns.batches, now)),
     movements: reads.movements.error ? [] : (reads.movements.data ?? []).map((row) => shapeMovement(row, columns.movements)),
+    storedAlerts,
     errors: {
       medicines: reads.medicines.error?.message ?? null,
       batches: reads.batches.error?.message ?? null,
@@ -115,30 +159,9 @@ async function loadContext(admin, columns, profile) {
   };
 }
 
-/** يبحث عن جميع الأدوية المذكورة في السؤال بمطابقة نصية على الأسماء الموجودة فعليًا. */
+/** يبحث عن جميع الأدوية المذكورة في السؤال بمطابقة نصية وثنائية اللغة على الأسماء الموجودة فعليًا. */
 export function findMentionedMedicines(text, medicines) {
-  const normalized = String(text ?? '').toLowerCase();
-  const matches = [];
-  const seen = new Set();
-
-  for (const medicine of medicines) {
-    if (!medicine) continue;
-    let bestTerm = '';
-    for (const candidate of [medicine.name, medicine.scientificName]) {
-      const term = String(candidate ?? '').toLowerCase().trim();
-      if (term.length < 3) continue;
-      if (normalized.includes(term) && term.length > bestTerm.length) {
-        bestTerm = term;
-      }
-    }
-    if (bestTerm && !seen.has(String(medicine.id ?? medicine.name))) {
-      seen.add(String(medicine.id ?? medicine.name));
-      matches.push({ medicine, term: bestTerm });
-    }
-  }
-
-  matches.sort((a, b) => b.term.length - a.term.length);
-  return matches.map((m) => m.medicine);
+  return resolveInventoryMedicines(text, medicines);
 }
 
 /** يحافظ على التوافق الخلفي بإرجاع أول دواء مطابق. */
@@ -331,49 +354,69 @@ export function buildAnswer(
   const highAlertsCount = alerts.filter((alert) => alert.severity === 'high').length;
   const targetMedicine = medicine ?? (Array.isArray(mentionedMedicines) ? mentionedMedicines[0] : null);
 
+  const deduplicateInteractionRows = (rowsList = []) => {
+    const seenPairs = new Set();
+    const unique = [];
+    for (const row of rowsList) {
+      const k = [String(row?.drugA ?? '').trim().toLowerCase(), String(row?.drugB ?? '').trim().toLowerCase()]
+        .sort()
+        .join('::');
+      if (seenPairs.has(k)) continue;
+      seenPairs.add(k);
+      unique.push(row);
+    }
+    return unique;
+  };
+
   if (intent === 'interaction') {
     if (!interactionData?.available) {
       lines.push('لا يمكنني تقديم معلومات تداخلات موثوقة: ' + (interactionData?.reason ?? 'بيانات التداخلات غير متاحة.'));
       lines.push('لم أُصغ أي تداخل من معرفة عامة. أضف صفوفًا موثّقة في جدول drug_interactions ثم أعد السؤال.');
     } else if (interactionData.pairRequested) {
-      if (interactionData.pairMatches?.length > 0) {
-        lines.push(`⚠️ وُجد ${interactionData.pairMatches.length} تداخل مسجّل بين الأدوية المحددة في جدول drug_interactions:`);
-        for (const row of interactionData.pairMatches.slice(0, 10)) {
-          const severity = row.severity ? ` — الشدة المسجّلة: ${row.severity}` : '';
+      const uniquePairMatches = deduplicateInteractionRows(interactionData.pairMatches ?? []);
+      const uniqueRows = deduplicateInteractionRows(interactionData.rows ?? []);
+      if (uniquePairMatches.length > 0) {
+        lines.push(`⚠️ وُجد ${uniquePairMatches.length} تداخل مسجّل بين الأدوية المحددة في جدول drug_interactions:`);
+        for (const row of uniquePairMatches.slice(0, 10)) {
+          const sevText = row.severity ? severityArabicLabel(row.severity) : 'غير محددة في المصدر';
+          const severity = ` — الشدة المسجّلة: ${sevText}`;
           const description = row.description ? ` — ${row.description}` : '';
           lines.push(`• ${row.drugA ?? '؟'} + ${row.drugB ?? '؟'}${severity}${description}`);
-          facts.push({ type: 'interaction', drugA: row.drugA, drugB: row.drugB, severity: row.severity });
+          facts.push({ type: 'interaction', drugA: row.drugA, drugB: row.drugB, severity: row.severity ? sevText : 'غير محددة في المصدر' });
         }
+        lines.push('تنبيه: هذه البيانات للمراجعة الصيدلانية ولا تُعد أمرًا علاجيًا أو استبدالًا تلقائيًا للدواء.');
       } else {
         lines.push('لم يُعثر على تداخل مسجّل يجمع مباشرة بين الأدوية المذكورة معًا في جدول drug_interactions.');
-        if (interactionData.rows.length > 0) {
-          lines.push(`توجد ${interactionData.rows.length} سجلات تداخل أخرى تخص أحد هذه الأدوية:`);
-          for (const row of interactionData.rows.slice(0, 6)) {
-            const severity = row.severity ? ` — الشدة: ${row.severity}` : '';
-            lines.push(`• ${row.drugA ?? '؟'} + ${row.drugB ?? '؟'}${severity}`);
-            facts.push({ type: 'interaction', drugA: row.drugA, drugB: row.drugB, severity: row.severity });
+        if (uniqueRows.length > 0) {
+          lines.push(`توجد ${uniqueRows.length} سجلات تداخل أخرى تخص أحد هذه الأدوية:`);
+          for (const row of uniqueRows.slice(0, 6)) {
+            const sevText = row.severity ? severityArabicLabel(row.severity) : 'غير محددة في المصدر';
+            lines.push(`• ${row.drugA ?? '؟'} + ${row.drugB ?? '؟'} — الشدة: ${sevText}`);
+            facts.push({ type: 'interaction', drugA: row.drugA, drugB: row.drugB, severity: row.severity ? sevText : 'غير محددة في المصدر' });
           }
         }
-        lines.push('عدم وجود صف لا يعني تأكيد الأمان السريري؛ راجع مرجعًا صيدلانيًا معتمدًا قبل الصرف.');
+        lines.push('عدم العثور على معلومات مسجّلة لا يعني أن الجمع «آمن» سريريًا؛ راجع مرجعًا صيدلانيًا معتمدًا قبل الصرف.');
       }
-    } else if (interactionData.rows.length === 0) {
+    } else if ((interactionData.rows?.length ?? 0) === 0) {
       lines.push('لا توجد صفوف تداخلات مطابقة في جدول drug_interactions لقاعدة بياناتك.');
-      lines.push('عدم وجود صف لا يعني تأكيد عدم وجود تداخل؛ راجع مرجعًا صيدلانيًا معتمدًا قبل أي قرار سريري.');
+      lines.push('عدم العثور على معلومات لا يعني تأكيد عدم وجود تداخل أو سلامة الجمع؛ راجع مرجعًا صيدلانيًا معتمدًا قبل أي قرار سريري.');
     } else {
-      const displayRows =
+      const displayRows = deduplicateInteractionRows(
         interactionData.scanInventory && interactionData.pairMatches?.length > 0
           ? interactionData.pairMatches
-          : interactionData.rows;
+          : interactionData.rows,
+      );
       lines.push(
         interactionData.scanInventory && interactionData.pairMatches?.length > 0
           ? `فحص المخزون كشف ${displayRows.length} تداخلًا بين أدوية متوفرة في صيدليتك:`
           : `وُجد ${displayRows.length} صف تداخل موثّق في قاعدة بياناتك:`,
       );
       for (const row of displayRows.slice(0, 10)) {
-        const severity = row.severity ? ` — الشدة المسجّلة: ${row.severity}` : '';
+        const sevText = row.severity ? severityArabicLabel(row.severity) : 'غير محددة في المصدر';
+        const severity = ` — الشدة المسجّلة: ${sevText}`;
         const description = row.description ? ` — ${row.description}` : '';
         lines.push(`• ${row.drugA ?? '؟'} + ${row.drugB ?? '؟'}${severity}${description}`);
-        facts.push({ type: 'interaction', drugA: row.drugA, drugB: row.drugB, severity: row.severity });
+        facts.push({ type: 'interaction', drugA: row.drugA, drugB: row.drugB, severity: row.severity ? sevText : 'غير محددة في المصدر' });
       }
     }
   } else if (intent === 'shortage') {
@@ -604,7 +647,28 @@ function isJsonColumn(columns, table, columnName) {
   return type.includes('json') || type === 'object';
 }
 
-/** سؤال للوكيل: إجابة من بيانات قاعدة البيانات فقط، مع توضيح صريح لحدود المعرفة وعدم تنفيذ أي تعديل تلقائي. */
+function sanitizeHistory(rawHistory) {
+  if (!Array.isArray(rawHistory)) return [];
+  const trimmed = rawHistory.slice(-10);
+  const safe = [];
+  for (const item of trimmed) {
+    if (!item || typeof item !== 'object') continue;
+    const role = item.role === 'user' || item.role === 'agent' ? item.role : null;
+    if (!role) continue;
+    const text = typeof item.text === 'string' ? item.text.trim().slice(0, 600) : '';
+    const intent = typeof item.intent === 'string' ? item.intent.trim().slice(0, 50) : null;
+    const medicines = Array.isArray(item.medicines)
+      ? item.medicines.filter((v) => typeof v === 'string').map((v) => v.trim().slice(0, 120)).filter(Boolean).slice(0, 5)
+      : [];
+    const drugs = Array.isArray(item.drugs)
+      ? item.drugs.filter((v) => typeof v === 'string').map((v) => v.trim().slice(0, 120)).filter(Boolean).slice(0, 5)
+      : [];
+    safe.push({ role, text, intent, medicines, drugs });
+  }
+  return safe;
+}
+
+/** سؤال للوكيل: المنسّق الذكي ثلاثي الوكلاء مع فهم اللغة الطبيعية والسياق والحقائق الحقيقية. */
 router.post(
   '/ask',
   requireUser,
@@ -617,9 +681,11 @@ router.post(
     if (!isNonEmptyString(question, 2)) {
       return httpError(res, 400, 'invalid_question', 'اكتب سؤالًا عن المخزون أو التنبيهات أو التداخلات.');
     }
-    if (question.length > 500) {
-      return httpError(res, 400, 'question_too_long', 'السؤال طويل جدًا (الحد 500 حرف).');
+    if (question.length > 600) {
+      return httpError(res, 400, 'question_too_long', 'السؤال طويل جدًا (الحد 600 حرف).');
     }
+
+    const safeHistory = sanitizeHistory(req.body?.history);
 
     const columns = await inventoryColumns();
     const scope = requirePharmacy(columns, 'medicines', req.auth.profile);
@@ -628,29 +694,48 @@ router.post(
     const data = await loadContext(admin, columns, req.auth.profile);
     const summary = buildInventorySummary(data);
     const alerts = computeAlerts(data);
-    const intent = detectIntent(question);
-    const agent = agentForIntent(intent);
-    const mentionedMedicines = findMentionedMedicines(question, data.medicines);
-    const medicine = mentionedMedicines[0] ?? null;
+    const safetyStatus = getSafetyStatusForPharmacy(scope.pharmacyId);
+
+    const analysis = analyzeQuestion(question, {
+      history: safeHistory,
+      medicines: data.medicines,
+    });
+
+    const needsSafetyLookup = analysis.activeFacets.some(
+      (f) =>
+        f.id === 'interaction_check' ||
+        f.id === 'interaction_explanation' ||
+        f.id === 'pharmacy_performance' ||
+        f.id === 'alert_diagnosis',
+    );
+    const needsPairDetail = analysis.activeFacets.some(
+      (f) => f.id === 'interaction_check' || f.id === 'interaction_explanation',
+    );
 
     let interactionData = { available: false, rows: [], pairMatches: [], reason: 'لم يُطلب استعلام تداخلات.' };
     let externalSafetyResult = null;
-    if (intent === 'interaction') {
-      interactionData = await interactionsFor(admin, columns, question, mentionedMedicines, data.medicines, {
+
+    if (needsSafetyLookup) {
+      const effectiveMeds = analysis.effectiveDrugs.map((d) => d.medicine).filter(Boolean);
+      const effectiveSearchQuery = analysis.resolvedFromHistory
+        ? `${question} ${analysis.effectiveDrugs.map((d) => d.scientificName || d.name).join(' ')}`
+        : question;
+
+      interactionData = await interactionsFor(admin, columns, effectiveSearchQuery, effectiveMeds, data.medicines, {
         pharmacyId: scope.pharmacyId,
       });
 
-      // استخراج أسماء الأدوية من السؤال أو القائمة المذكورة للتحقق من المصادر الرسمية الحية
-      const cleanedWords = question
-        .replace(/[؟?!.,،;:+/()[\]{}"]/g, ' ')
-        .split(/\s+/)
-        .filter((w) => w.length >= 3 && !STOP_WORDS.has(w.toLowerCase()));
-
-      const candidateA = mentionedMedicines[0] ?? (cleanedWords[0] ? { name: cleanedWords[0] } : null);
-      const candidateB = mentionedMedicines[1] ?? (cleanedWords[1] ? { name: cleanedWords[1] } : null);
-      if (candidateA && candidateB) {
+      if (needsPairDetail && analysis.effectiveDrugs.length >= 2) {
+        const drugAInput = analysis.effectiveDrugs[0].medicine ?? {
+          name: analysis.effectiveDrugs[0].name,
+          scientificName: analysis.effectiveDrugs[0].scientificName,
+        };
+        const drugBInput = analysis.effectiveDrugs[1].medicine ?? {
+          name: analysis.effectiveDrugs[1].name,
+          scientificName: analysis.effectiveDrugs[1].scientificName,
+        };
         try {
-          externalSafetyResult = await analyzeDrugPair(candidateA, candidateB, {
+          externalSafetyResult = await analyzeDrugPair(drugAInput, drugBInput, {
             localInteractions: interactionData.rows ?? [],
             includeWebSearch: Boolean(env.openserpUrl || env.searxngUrl),
             openserpUrl: env.openserpUrl,
@@ -662,53 +747,40 @@ router.post(
       }
     }
 
-    const { answer: baseAnswer, facts } = buildAnswer(intent, {
+    const orchestrated = orchestrateAgentQuery({
+      question,
+      history: safeHistory,
       summary,
       alerts,
+      storedAlerts: data.storedAlerts ?? [],
       medicines: data.medicines,
       batches: data.batches,
       movements: data.movements,
       interactionData,
-      medicine,
-      mentionedMedicines,
-      question,
+      externalSafetyResult,
+      safetyStatus,
+      nluAnalysis: analysis,
+      now: new Date(),
     });
 
-    let answer = baseAnswer;
-    if (externalSafetyResult) {
-      const extLines = [
-        baseAnswer,
-        '',
-        '--- التحقق المرجعي متعدد المصادر (RxNorm / openFDA / DailyMed / PubMed) ---',
-        `• التصنيف المعتمد: ${externalSafetyResult.classification?.label ?? '—'}`,
-        `• الملخص: ${externalSafetyResult.arabicSummary}`,
-      ];
-      if (externalSafetyResult.researchTrace) {
-        const trace = externalSafetyResult.researchTrace;
-        extLines.push(
-          `• خطة الاستقصاء: ${trace.roundsExecuted} جولة بحث (${trace.reSearchTriggered ? `أُعيد البحث بسبب: ${trace.reSearchReasons.join('؛ ')}` : 'اكتمل من الجولة الأولى'})`,
-        );
-      }
-      if (externalSafetyResult.documentedSeverity) {
-        extLines.push(`• الشدة الموثقة في المصدر: ${externalSafetyResult.documentedSeverity}`);
-      }
-      for (const ev of (externalSafetyResult.evidences ?? []).slice(0, 4)) {
-        const meta = [ev.sourceName, ev.publishedDate, ev.sourceUrl].filter(Boolean).join(' — ');
-        extLines.push(`• دليل [${meta}]: "${String(ev.originalText ?? '').slice(0, 220)}"`);
-      }
-      extLines.push(`• ${externalSafetyResult.disclaimer}`);
-      answer = extLines.join('\n');
-    }
+    const primaryMedicine = analysis.mentionedMedicines[0] ?? null;
 
     const response = {
-      answer,
-      intent,
-      agent,
-      facts,
-      externalSafetyResult,
-      medicine: medicine ? { id: medicine.id, name: medicine.name } : null,
+      answer: orchestrated.answer,
+      intent: orchestrated.intent,
+      primaryFacet: orchestrated.primaryFacet,
+      agent: orchestrated.agent,
+      agentsUsed: orchestrated.agentsUsed,
+      facts: orchestrated.facts,
+      tables: orchestrated.tables,
+      sources: orchestrated.sources,
+      followUpQuestions: orchestrated.followUpQuestions,
+      clarificationNeeded: orchestrated.clarificationNeeded,
+      resolvedContext: orchestrated.resolvedContext,
+      externalSafetyResult: orchestrated.externalSafetyResult,
+      medicine: primaryMedicine ? { id: primaryMedicine.id, name: primaryMedicine.name } : null,
       disclaimer:
-        externalSafetyResult?.disclaimer ||
+        orchestrated.externalSafetyResult?.disclaimer ||
         'هذه الإجابة مبنية على البيانات المسجّلة والمصادر الطبية الرسمية الموثقة. الوكيل للتحليل والاستشارة فقط ولا ينفذ أي تعديل على المخزون؛ راجع مرجعًا صيدلانيًا معتمدًا للقرارات السريرية.',
       dataErrors: data.errors,
       generatedAt: new Date().toISOString(),
@@ -720,13 +792,19 @@ router.post(
       const desired = {};
       if (runCols.prompt) {
         desired[runCols.prompt] = isJsonColumn(columns, 'agent_runs', runCols.prompt)
-          ? { question, intent, agent: agent.id }
+          ? { question, intent: orchestrated.intent, primaryFacet: orchestrated.primaryFacet, agent: orchestrated.agent.id }
           : question;
       }
       if (runCols.answer) {
         desired[runCols.answer] = isJsonColumn(columns, 'agent_runs', runCols.answer)
-          ? { answer, intent, agent: agent.id, facts: facts.length }
-          : answer;
+          ? {
+              answer: orchestrated.answer,
+              intent: orchestrated.intent,
+              primaryFacet: orchestrated.primaryFacet,
+              agent: orchestrated.agent.id,
+              facts: orchestrated.facts.length,
+            }
+          : orchestrated.answer;
       }
       if (runCols.status) desired[runCols.status] = 'completed';
       if (runCols.user) desired[runCols.user] = req.auth.user.id;

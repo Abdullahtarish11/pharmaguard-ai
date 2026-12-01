@@ -45,8 +45,8 @@ export const env = {
     const parsed = Number(process.env.AGENT_WATCH_INTERVAL_SECONDS || 30);
     return Number.isFinite(parsed) && parsed >= 10 && parsed <= 3600 ? Math.trunc(parsed) : 30;
   })(),
-  openserpUrl: optionalHttpUrl(process.env.OPENSERP_URL),
-  searxngUrl: optionalHttpUrl(process.env.SEARXNG_URL),
+  openserpUrl: optionalHttpUrl(firstNonEmpty(process.env.OPENSERP_URL, 'http://127.0.0.1:7000')),
+  searxngUrl: optionalHttpUrl(firstNonEmpty(process.env.SEARXNG_URL, 'http://127.0.0.1:8080')),
   safetyResearchIntervalMinutes: (() => {
     const parsed = Number(process.env.SAFETY_RESEARCH_INTERVAL_MINUTES || 60);
     return Number.isFinite(parsed) && parsed >= 5 && parsed <= 1440 ? Math.trunc(parsed) : 60;

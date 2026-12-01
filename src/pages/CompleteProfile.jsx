@@ -25,8 +25,11 @@ export default function CompleteProfile() {
   }
 
   return (
-    <div className="card form-card-narrow">
+    <div className="card page-header-card form-card-narrow">
       <h1 className="section-title">أكمل ملفك الشخصي</h1>
+      <p className="muted small" style={{ marginBottom: '1rem' }}>
+        اختر اسمك الكامل ودورك الوظيفي ليتمكن مالك الصيدلية من ربطك بالمخزون والصلاحيات المناسبة.
+      </p>
       {error && <div className="alert alert-error">{error}</div>}
       <form className="form" onSubmit={handleSubmit}>
         <div className="field">
@@ -34,6 +37,7 @@ export default function CompleteProfile() {
           <input
             id="fullName"
             className="input"
+            placeholder="الاسم الثلاثي"
             value={fullName}
             onChange={(event) => setFullName(event.target.value)}
             required
@@ -42,7 +46,7 @@ export default function CompleteProfile() {
           />
         </div>
         <div className="field">
-          <label htmlFor="role">الدور</label>
+          <label htmlFor="role">الدور الوظيفي</label>
           <select
             id="role"
             className="select"
@@ -58,7 +62,7 @@ export default function CompleteProfile() {
           </select>
         </div>
         <button className="btn btn-primary" type="submit" disabled={busy}>
-          {busy ? 'جارٍ الحفظ…' : 'حفظ الملف'}
+          {busy ? 'جارٍ الحفظ…' : 'حفظ الملف والمتابعة'}
         </button>
       </form>
     </div>

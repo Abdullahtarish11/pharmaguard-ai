@@ -124,6 +124,132 @@ export default function Dashboard() {
 
   return (
     <div className="grid">
+      <section className="card page-header-card">
+        <div className="card-head" style={{ marginBottom: isLinked && summary ? '0.9rem' : 0 }}>
+          <div>
+            <h1 className="section-title">مرحبًا {me.profile?.fullName || 'بك'} في PharmaGuard AI</h1>
+            <p className="muted small" style={{ margin: 0 }}>
+              {isLinked
+                ? 'وصول سريع لأهم المهام اليومية: فحص التداخلات الدوائية، إدارة المخزون بالباركود، الصرف الذكي FEFO، والتنبيهات.'
+                : 'حسابك مسجّل بنجاح — بانتظار ربطك بالصيدلية من قِبل المالك لتفعيل المخزون والتنبيهات الحية.'}
+            </p>
+          </div>
+          <div className="btn-row" style={{ marginTop: 0 }}>
+            <span className="badge">{roleLabel(me.role)}</span>
+            <span className={isLinked ? 'badge' : 'badge badge-warn'}>
+              {isLinked ? 'مرتبط بالصيدلية' : 'بانتظار الربط'}
+            </span>
+          </div>
+        </div>
+
+        {isLinked && summary && (
+          <div className="grid grid-4" style={{ marginBottom: '1rem' }}>
+            <div className="stat">
+              <span>الأصناف المسجّلة</span>
+              <strong>{summary.counts?.medicines ?? 0}</strong>
+              <span className="hint">الدفعات: {summary.counts?.batches ?? 0}</span>
+            </div>
+            <div className="stat">
+              <span>الوحدات القابلة للصرف</span>
+              <strong>{summary.units?.sellable ?? 0}</strong>
+              <span className="hint">منتهية: {summary.units?.expired ?? 0}</span>
+            </div>
+            <div className="stat">
+              <span>التنبيهات النشطة</span>
+              <strong>{alertCounts?.total ?? 0}</strong>
+              <span className="hint">حرجة: {alertCounts?.high ?? 0}</span>
+            </div>
+            <div className="stat">
+              <span>قيمة المخزون (بيع)</span>
+              <strong>{summary.value?.selling ?? 0}</strong>
+              <span className="hint">التكلفة: {summary.value?.cost ?? 0}</span>
+            </div>
+          </div>
+        )}
+
+        {isLinked && (
+          <div className="grid grid-3">
+            <Link className="quick-action-card" to="/app/agent">
+              <div className="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                  <path d="m9 12 2 2 4-4" />
+                </svg>
+              </div>
+              <div>
+                <strong>فحص سلامة الأدوية</strong>
+                <span className="muted">تداخلات ونشرات رسمية وأبحاث</span>
+              </div>
+            </Link>
+
+            <Link className="quick-action-card" to="/app/inventory">
+              <div className="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+                </svg>
+              </div>
+              <div>
+                <strong>المخزون والباركود</strong>
+                <span className="muted">إضافة أدوية ودفعات ومسح GS1</span>
+              </div>
+            </Link>
+
+            <Link className="quick-action-card" to="/app/movements">
+              <div className="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M17 3v18M10 18l-7-7 7-7M10 11h11" />
+                </svg>
+              </div>
+              <div>
+                <strong>الصرف الذكي (FEFO)</strong>
+                <span className="muted">صرف الأقرب انتهاءً وحركات المخزون</span>
+              </div>
+            </Link>
+
+            <Link className="quick-action-card" to="/app/alerts">
+              <div className="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M18 8a6 6 0 0 0-12 0c0 7-3 9-3 9h18s-3-2-3-9" />
+                  <path d="M13.73 21a2 2 0 0 1-3.46 0" />
+                </svg>
+              </div>
+              <div>
+                <strong>التنبيهات ({alertCounts?.total ?? 0})</strong>
+                <span className="muted">نقص الكمية والدفعات القريبة من الانتهاء</span>
+              </div>
+            </Link>
+
+            <Link className="quick-action-card" to="/app/reports">
+              <div className="feature-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 3v18h18" />
+                  <path d="m19 9-5 5-4-4-3 3" />
+                </svg>
+              </div>
+              <div>
+                <strong>التقارير والتحليل</strong>
+                <span className="muted">ملخص مالي ولقطات قابلة للطباعة</span>
+              </div>
+            </Link>
+
+            {isOwner && (
+              <Link className="quick-action-card" to="/app/diagnostics">
+                <div className="feature-icon" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 20h9" />
+                    <path d="M16.5 3.5a2.121 2.121 0 1 1 3 3L7 19l-4 1 1-4Z" />
+                  </svg>
+                </div>
+                <div>
+                  <strong>تشخيص الربط وRLS</strong>
+                  <span className="muted">فحص قاعدة البيانات والصلاحيات</span>
+                </div>
+              </Link>
+            )}
+          </div>
+        )}
+      </section>
+
       {isLinked && (
         <LiveAgentsMonitor
           token={token}
@@ -144,18 +270,26 @@ export default function Dashboard() {
       <section className="grid grid-2">
         <div className="card">
           <div className="card-head">
-            <h1 className="section-title">حسابك</h1>
+            <h2 className="section-title">بطاقة الحساب</h2>
             <span className="badge">{roleLabel(me.role)}</span>
           </div>
           <dl className="kv">
             <dt>الاسم</dt>
             <dd>{me.profile?.fullName || '—'}</dd>
             <dt>البريد</dt>
-            <dd dir="ltr">{me.user?.email || me.profile?.email || '—'}</dd>
+            <dd>
+              <span className="ltr-val" dir="ltr">
+                {me.user?.email || me.profile?.email || '—'}
+              </span>
+            </dd>
             <dt>الدور</dt>
             <dd>{roleLabel(me.role)}</dd>
-            <dt>الصيدلية</dt>
-            <dd dir="ltr">{me.pharmacyId || 'غير مرتبط بعد'}</dd>
+            <dt>معرّف الصيدلية</dt>
+            <dd>
+              <span className="ltr-val" dir="ltr">
+                {me.pharmacyId || 'غير مرتبط بعد'}
+              </span>
+            </dd>
             <dt>حالة الربط</dt>
             <dd>
               {config?.ready ? (
@@ -175,12 +309,12 @@ export default function Dashboard() {
         <div className="card">
           <div className="card-head">
             <h2 className="section-title">{isOwner ? 'حالة قاعدة البيانات' : 'ملخص الصيدلية'}</h2>
-            <button className="btn btn-soft" type="button" onClick={loadDashboardData} disabled={busy}>
+            <button className="btn btn-soft btn-sm" type="button" onClick={loadDashboardData} disabled={busy}>
               {busy ? 'جارٍ التحديث…' : 'تحديث'}
             </button>
           </div>
           {!isOwner && !isLinked && (
-            <p className="muted small">ستظهر إحصائيات المخزون والتنبيهات فور ربط حسابك بالصيدلية.</p>
+            <div className="state-box">ستظهر إحصائيات المخزون والتنبيهات فور ربط حسابك بالصيدلية.</div>
           )}
           {!isOwner && isLinked && summary && (
             <div className="grid grid-3">
@@ -201,7 +335,7 @@ export default function Dashboard() {
           )}
           {isOwner && report?.error && <div className="alert alert-error">{report.error}</div>}
           {isOwner && connection && (
-            <div className="grid grid-3">
+            <div className="grid grid-2">
               <div className="stat">
                 <span>الاتصال</span>
                 <strong>{connection.ok ? 'ناجح' : 'فاشل'}</strong>
@@ -231,7 +365,7 @@ export default function Dashboard() {
           )}
           {isOwner && (
             <div className="btn-row">
-              <Link className="btn btn-primary" to="/app/diagnostics">
+              <Link className="btn btn-primary btn-sm" to="/app/diagnostics">
                 تقرير التشخيص الكامل
               </Link>
             </div>
@@ -239,55 +373,15 @@ export default function Dashboard() {
         </div>
       </section>
 
-      {isLinked && (
-        <section className="card">
-          <div className="card-head">
-            <h2 className="section-title">العمليات السريعة والمؤشرات الحية</h2>
-            <span className="badge">متصل</span>
-          </div>
-          {summary && (
-            <div className="grid grid-3" style={{ marginBottom: '1rem' }}>
-              <div className="stat">
-                <span>الأصناف المسجّلة</span>
-                <strong>{summary.counts?.medicines ?? 0}</strong>
-                <span className="hint">الدفعات: {summary.counts?.batches ?? 0}</span>
-              </div>
-              <div className="stat">
-                <span>الوحدات القابلة للصرف</span>
-                <strong>{summary.units?.sellable ?? 0}</strong>
-                <span className="hint">منتهية: {summary.units?.expired ?? 0}</span>
-              </div>
-              <div className="stat">
-                <span>التنبيهات النشطة</span>
-                <strong>{alertCounts?.total ?? 0}</strong>
-                <span className="hint">حرجة: {alertCounts?.high ?? 0}</span>
-              </div>
-            </div>
-          )}
-          <div className="btn-row" style={{ marginTop: 0 }}>
-            <Link className="btn btn-primary" to="/app/inventory">
-              إدارة المخزون والدفعات
-            </Link>
-            <Link className="btn btn-soft" to="/app/movements">
-              حركات المخزون (FEFO)
-            </Link>
-            <Link className="btn btn-soft" to="/app/alerts">
-              التنبيهات ({alertCounts?.total ?? 0})
-            </Link>
-            <Link className="btn btn-ghost" to="/app/reports">
-              التقارير
-            </Link>
-            <Link className="btn btn-ghost" to="/app/agent">
-              الوكلاء الذكيون
-            </Link>
-          </div>
-        </section>
-      )}
-
       {isOwner && (
         <section className="card">
           <div className="card-head">
-            <h2 className="section-title">إدارة الموظفين</h2>
+            <div>
+              <h2 className="section-title">إدارة الموظفين</h2>
+              <p className="muted small" style={{ margin: 0 }}>
+                اربط الموظفين المسجلين بصيدليتك أو عدّل أدوارهم الوظيفية فورًا.
+              </p>
+            </div>
             <span className="badge badge-muted">{staff?.staff?.length ?? 0} حساب</span>
           </div>
           {staff?.error && <div className="alert alert-error">{staff.error}</div>}
@@ -309,7 +403,11 @@ export default function Dashboard() {
                   {staff.staff.map((member) => (
                     <tr key={member.id}>
                       <td data-label="الاسم">{member.fullName || '—'}</td>
-                      <td data-label="البريد" dir="ltr">{member.email || '—'}</td>
+                      <td data-label="البريد">
+                        <span className="ltr-val" dir="ltr">
+                          {member.email || '—'}
+                        </span>
+                      </td>
                       <td data-label="الدور">
                         {member.isSelf || member.role === 'owner' ? (
                           member.roleLabel
@@ -380,7 +478,7 @@ export default function Dashboard() {
               </table>
             </div>
           ) : (
-            <p className="muted small">لا يوجد موظفون مسجّلون بعد.</p>
+            <div className="state-box">لا يوجد موظفون مسجّلون بعد.</div>
           )}
         </section>
       )}
