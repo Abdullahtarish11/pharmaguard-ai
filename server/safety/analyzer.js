@@ -123,6 +123,7 @@ export async function analyzeDrugPair(
     documentedSeverityLabel,
     singleWarnings,
     arabicSummary,
+    webSearch,
     webResults,
     researchTrace,
   } = res;
@@ -170,6 +171,7 @@ export async function analyzeDrugPair(
       webSearch: webResults,
     },
     clinicalWarnings: singleWarnings,
+    webSearch: webSearch ?? null,
     webSearchResults: webResults,
     checkedOfficialSources: signals.checkedOfficialSources,
     sourceErrors: signals.sourceErrors,

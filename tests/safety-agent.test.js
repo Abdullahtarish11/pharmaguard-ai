@@ -1091,3 +1091,40 @@ test('16. [محاكاة] عزل pharmacy_id يمنع تسرّب صفوف drug_in
   assert.equal(workerNoPharmacy.medicinesAnalyzed, 0, 'يجب ألا يقرأ العامل أدوية أي صيدلية عند غياب pharmacyId مع وجود عمود الصيدلية');
 });
 
+test('14. حالة محركات البحث تفرق بين غير مختبر حيًا والفشل المتكامل وتمنع تسرب العناوين الداخلية', async () => {
+  const { resetSearchEngineTelemetryForTests } = await import('../server/safety/sources/openserp.js');
+  resetSearchEngineTelemetryForTests();
+
+  const untested = getSearchEngineConfigStatus({
+    openserpUrl: 'https://openserp.example.org',
+    searxngUrl: 'https://searxng.example.org',
+    includeLiveTelemetry: false,
+  });
+  assert.equal(untested.configured, true);
+  assert.equal(untested.tested, false);
+  assert.equal(untested.status, 'configured_untested');
+  assert.equal(untested.primary.status, 'configured_untested');
+  assert.equal(untested.fallback.status, 'configured_untested');
+
+  // كلا المحركين يفشلان: يجب عودة status = unreachable بدون تسريب IP أو URL داخلي
+  const failed = await searchMedicalWeb(
+    { queries: ['warfarin ibuprofen'], fetchOriginalPages: false },
+    {
+      openserpUrl: 'http://192.168.10.20:7000',
+      searxngUrl: 'http://192.168.10.21:8080',
+      resolveDns: false,
+      fetchImpl: async () => {
+        throw new Error('fetch failed ECONNREFUSED 192.168.10.20:7000');
+      },
+    },
+  );
+  assert.equal(failed.ok, false);
+  assert.equal(failed.status, 'unreachable');
+  assert.deepEqual(failed.enginesAttempted, ['OpenSERP', 'SearXNG']);
+  assert.ok(failed.attempts.length >= 2);
+  assert.ok(typeof failed.durationMs === 'number');
+  assert.equal(failed.unavailableReason.includes('192.168.10.20'), false);
+  assert.equal(failed.unavailableReason.includes('192.168.10.21'), false);
+});
+
+

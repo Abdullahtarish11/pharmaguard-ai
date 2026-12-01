@@ -4,6 +4,8 @@ import { api } from '../api.js';
 import { useApp } from '../context.jsx';
 import { SELF_REGISTER_ROLES, roleLabel } from '../labels.js';
 import CompleteProfile from './CompleteProfile.jsx';
+import AnimatedNumber from '../components/AnimatedNumber.jsx';
+import DashboardCharts from '../components/DashboardCharts.jsx';
 import ExpiryAlertsPanel from '../components/ExpiryAlertsPanel.jsx';
 import LiveAgentsMonitor from '../components/LiveAgentsMonitor.jsx';
 
@@ -144,24 +146,35 @@ export default function Dashboard() {
 
         {isLinked && summary && (
           <div className="grid grid-4" style={{ marginBottom: '1rem' }}>
-            <div className="stat">
+            <div className="stat kpi-stat-card">
               <span>الأصناف المسجّلة</span>
-              <strong>{summary.counts?.medicines ?? 0}</strong>
+              <strong>
+                <AnimatedNumber value={summary.counts?.medicines ?? 0} />
+              </strong>
               <span className="hint">الدفعات: {summary.counts?.batches ?? 0}</span>
             </div>
-            <div className="stat">
+            <div className="stat kpi-stat-card">
               <span>الوحدات القابلة للصرف</span>
-              <strong>{summary.units?.sellable ?? 0}</strong>
+              <strong>
+                <AnimatedNumber value={summary.units?.sellable ?? 0} />
+              </strong>
               <span className="hint">منتهية: {summary.units?.expired ?? 0}</span>
             </div>
-            <div className="stat">
+            <div className={`stat kpi-stat-card ${(alertCounts?.high ?? 0) > 0 ? 'kpi-danger' : (alertCounts?.total ?? 0) > 0 ? 'kpi-warn' : ''}`}>
               <span>التنبيهات النشطة</span>
-              <strong>{alertCounts?.total ?? 0}</strong>
+              <strong>
+                <AnimatedNumber value={alertCounts?.total ?? 0} />
+              </strong>
               <span className="hint">حرجة: {alertCounts?.high ?? 0}</span>
             </div>
-            <div className="stat">
+            <div className="stat kpi-stat-card kpi-dark">
               <span>قيمة المخزون (بيع)</span>
-              <strong>{summary.value?.selling ?? 0}</strong>
+              <strong>
+                <AnimatedNumber
+                  value={summary.value?.selling ?? 0}
+                  decimals={(Number(summary.value?.selling) || 0) % 1 !== 0 ? 2 : 0}
+                />
+              </strong>
               <span className="hint">التكلفة: {summary.value?.cost ?? 0}</span>
             </div>
           </div>
@@ -250,6 +263,14 @@ export default function Dashboard() {
         )}
       </section>
 
+      {isLinked && summary && (
+        <DashboardCharts
+          summary={summary}
+          alertsList={alertsList}
+          alertCounts={alertCounts}
+        />
+      )}
+
       {isLinked && (
         <LiveAgentsMonitor
           token={token}
@@ -320,15 +341,21 @@ export default function Dashboard() {
             <div className="grid grid-3">
               <div className="stat">
                 <span>الأدوية</span>
-                <strong>{summary.counts?.medicines ?? 0}</strong>
+                <strong>
+                  <AnimatedNumber value={summary.counts?.medicines ?? 0} />
+                </strong>
               </div>
               <div className="stat">
                 <span>وحدات صالحة</span>
-                <strong>{summary.units?.sellable ?? 0}</strong>
+                <strong>
+                  <AnimatedNumber value={summary.units?.sellable ?? 0} />
+                </strong>
               </div>
               <div className="stat">
                 <span>التنبيهات</span>
-                <strong>{alertCounts?.total ?? 0}</strong>
+                <strong>
+                  <AnimatedNumber value={alertCounts?.total ?? 0} />
+                </strong>
                 <span className="hint">حرجة: {alertCounts?.high ?? 0}</span>
               </div>
             </div>

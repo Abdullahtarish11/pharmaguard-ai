@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { useApp } from '../context.jsx';
 import { formatDate } from '../labels.js';
+import AnimatedNumber from '../components/AnimatedNumber.jsx';
 
 const DEFAULT_TYPES = [
   { value: 'receive', label: 'استلام' },
@@ -148,17 +149,17 @@ export default function Movements() {
         )}
 
         <div className="grid grid-3">
-          <div className="stat">
+          <div className="stat kpi-stat-card kpi-dark">
             <span>عدد الحركات</span>
-            <strong>{totals.count ?? movements.length}</strong>
+            <strong><AnimatedNumber value={totals.count ?? movements.length} /></strong>
           </div>
-          <div className="stat">
+          <div className="stat kpi-stat-card">
             <span>إجمالي الوارد</span>
-            <strong>{inboundTotal}</strong>
+            <strong><AnimatedNumber value={inboundTotal} /></strong>
           </div>
-          <div className="stat">
+          <div className="stat kpi-stat-card kpi-warn">
             <span>إجمالي الصادر</span>
-            <strong>{outboundTotal}</strong>
+            <strong><AnimatedNumber value={outboundTotal} /></strong>
           </div>
         </div>
       </section>

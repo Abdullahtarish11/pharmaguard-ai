@@ -83,6 +83,12 @@ export const api = {
   safetyStatus: (token, { probe = false } = {}) =>
     request(`/agent/safety/status${probe ? '?probe=1' : ''}`, { token }),
   runSafetyCheck: (token, payload = {}) => request('/agent/safety/check', { method: 'POST', token, body: payload }),
+  lookupBarcode: (token, { rawCode, zxingFormat = null } = {}) =>
+    request('/agent/barcode/lookup', {
+      method: 'POST',
+      token,
+      body: zxingFormat ? { rawCode, zxingFormat } : { rawCode },
+    }),
   safetyStorageCompat: (token) => request('/agent/safety/storage-compat', { token }),
   subscribeAgentStream: (token, { onEvent, onStatusChange } = {}) => {
     if (!token) return () => {};

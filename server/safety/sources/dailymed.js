@@ -10,10 +10,13 @@ const REQUEST_TIMEOUT_MS = 10_000;
 const cache = new Map();
 
 const LOINC_SECTIONS = Object.freeze({
+  description: '34089-3',
+  indicationsAndUsage: '34067-9',
   boxedWarning: '34066-1',
   contraindications: '34070-3',
   drugInteractions: '34073-7',
   warningsAndPrecautions: '43685-7',
+  adverseReactions: '34084-4',
   dosageAndAdministration: '34068-7',
 });
 
@@ -152,10 +155,13 @@ export async function fetchDailyMedSpl(
         if (xmlRes.ok) {
           const xmlText = await xmlRes.text();
           sections = {
+            description: extractLoincSectionText(xmlText, LOINC_SECTIONS.description, 2200),
+            indicationsAndUsage: extractLoincSectionText(xmlText, LOINC_SECTIONS.indicationsAndUsage, 3000),
             boxedWarning: extractLoincSectionText(xmlText, LOINC_SECTIONS.boxedWarning, 2500),
             contraindications: extractLoincSectionText(xmlText, LOINC_SECTIONS.contraindications, 3500),
             drugInteractions: extractLoincSectionText(xmlText, LOINC_SECTIONS.drugInteractions, 6000),
             warningsAndPrecautions: extractLoincSectionText(xmlText, LOINC_SECTIONS.warningsAndPrecautions, 3500),
+            adverseReactions: extractLoincSectionText(xmlText, LOINC_SECTIONS.adverseReactions, 3000),
             dosageAndAdministration: extractLoincSectionText(xmlText, LOINC_SECTIONS.dosageAndAdministration, 2500),
           };
         }

@@ -98,12 +98,15 @@ docker network connect pharmaguard-search-net pharmaguard-app
 docker exec pharmaguard-app wget -qO- "http://pharmaguard-searxng:8080/search?q=aspirin&format=json" | head -c 300
 ```
 
+يمكن أيضًا ضبط مهلة الاستعلام الاختيارية عبر `SEARCH_ENGINE_TIMEOUT_MS=8000` (بالملي ثانية).
+
 ### التحقق النهائي من داخل PharmaGuard AI
-بعد تسجيل الدخول إلى التطبيق، اطلب مسار الفحص الحي للمصادر (أو من واجهة لوحة سلامة الأدوية):
+1. افحص جاهزية البيئة عبر `/api/health` (تأكّد أن `openserpConfigured` / `searxngConfigured` تعكس ضبط المتغيرات؛ لاحظ أن وجود المتغيرات يعطي حالة `configured_untested` ولا يُعد اتصالًا مؤكدًا قبل الاختبار الحي).
+2. بعد تسجيل الدخول إلى التطبيق، اطلب مسار الفحص الحي للمصادر (أو من واجهة لوحة سلامة الأدوية):
 ```text
 GET /api/agent/safety/status?probe=1
 ```
-يُظهر هذا المسار الحالة الحقيقية المختبرة مباشرةً لكل من `OpenSERP` و`SearXNG` (`connected` أو سبب التعثر دون كشف الروابط الداخلية).
+يُظهر هذا المسار الحالة الحقيقية المختبرة مباشرةً لكل من `OpenSERP` و`SearXNG` (`connected` أو `unreachable` مع زمن الاستجابة `latencyMs` وسبب التعثر المنقّى دون كشف الروابط الداخلية).
 
 ---
 

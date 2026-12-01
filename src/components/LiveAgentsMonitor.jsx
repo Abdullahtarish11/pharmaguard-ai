@@ -251,15 +251,37 @@ export default function LiveAgentsMonitor({
         <div className="stat">
           <span>الفحص القادم</span>
           <strong style={{ fontSize: '1rem' }}>
-            {isScanning
-              ? 'جارٍ الفحص الآن…'
-              : countdownSec !== null
-                ? `خلال ${countdownSec} ثانية`
-                : `كل ${watchSeconds} ثانية`}
+            {isScanning ? (
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+                جارٍ الفحص الآن
+                <span className="thinking-dots" aria-hidden="true">
+                  <span /><span /><span />
+                </span>
+              </span>
+            ) : countdownSec !== null ? (
+              `خلال ${countdownSec} ثانية`
+            ) : (
+              `كل ${watchSeconds} ثانية`
+            )}
           </strong>
           <span className="hint">
             {scanningInfo?.reason || audit?.reason || audit?.triggerLabel || 'مراقبة متواصلة'}
           </span>
+          <div className="agent-countdown-track" aria-hidden="true">
+            <div
+              className={`agent-countdown-fill${isScanning ? ' is-scanning' : ''}`}
+              style={
+                isScanning
+                  ? undefined
+                  : {
+                      width:
+                        countdownSec !== null && watchSeconds > 0
+                          ? `${Math.max(4, Math.min(100, Math.round(((watchSeconds - countdownSec) / watchSeconds) * 100)))}%`
+                          : '0%',
+                    }
+              }
+            />
+          </div>
         </div>
 
         <div className="stat">
@@ -280,7 +302,14 @@ export default function LiveAgentsMonitor({
       <div className="grid grid-3" style={{ marginTop: '0.9rem' }}>
         <div className={`stat agent-live-card${activeAgent === 'inventory_agent' ? ' agent-live-scanning' : ''}`}>
           <div className="agent-live-head">
-            <span className="agent-live-title">1. وكيل المخزون وFEFO</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+              <span className="agent-icon-badge" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+                </svg>
+              </span>
+              <span className="agent-live-title">1. وكيل المخزون وFEFO</span>
+            </span>
             <span className={invAgent?.highSeverityAlerts > 0 ? 'badge badge-danger' : 'badge'}>
               {activeAgent === 'inventory_agent'
                 ? 'يفحص الآن…'
@@ -291,11 +320,11 @@ export default function LiveAgentsMonitor({
           </div>
           {invAgent ? (
             <>
-              <span className="small">أصناف: {invAgent.medicinesScanned} | دفعات: {invAgent.batchesScanned}</span>
-              <span className="small">
+              <span className="small tabular-num">أصناف: {invAgent.medicinesScanned} | دفعات: {invAgent.batchesScanned}</span>
+              <span className="small tabular-num">
                 حرجة: {invAgent.highSeverityAlerts} | جاهز لـ FEFO: {invAgent.fefoReadyMedicines}
               </span>
-              <span className="hint">
+              <span className="hint tabular-num">
                 مزامنة آلية: +{invAgent.persistedNewAlerts} جديد / ✓ {invAgent.autoResolvedAlerts} محلول
               </span>
             </>
@@ -306,7 +335,15 @@ export default function LiveAgentsMonitor({
 
         <div className={`stat agent-live-card${activeAgent === 'safety_agent' ? ' agent-live-scanning' : ''}`}>
           <div className="agent-live-head">
-            <span className="agent-live-title">2. وكيل سلامة الأدوية</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+              <span className="agent-icon-badge" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                  <path d="m9 12 2 2 4-4" />
+                </svg>
+              </span>
+              <span className="agent-live-title">2. وكيل سلامة الأدوية</span>
+            </span>
             <span
               className={
                 safetyAgent?.criticalConflictsCount > 0 || (safetyAgent?.externalResearch?.documentedInteractionsCount ?? 0) > 0
@@ -327,8 +364,8 @@ export default function LiveAgentsMonitor({
           </div>
           {safetyAgent ? (
             <>
-              <span className="small">قاعدة التداخلات: {safetyAgent.interactionsCatalogRows} سجلًا</span>
-              <span className="small">
+              <span className="small tabular-num">قاعدة التداخلات: {safetyAgent.interactionsCatalogRows} سجلًا</span>
+              <span className="small tabular-num">
                 أزواج محلية: {safetyAgent.inventoryConflictsCount} • مصادر رسمية: {safetyAgent.externalResearch?.documentedInteractionsCount ?? 0}
               </span>
               <span className="hint">
@@ -342,18 +379,26 @@ export default function LiveAgentsMonitor({
 
         <div className={`stat agent-live-card${activeAgent === 'analytics_agent' ? ' agent-live-scanning' : ''}`}>
           <div className="agent-live-head">
-            <span className="agent-live-title">3. وكيل التحليل والتقارير</span>
+            <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+              <span className="agent-icon-badge" aria-hidden="true">
+                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                  <path d="M3 3v18h18" />
+                  <path d="m19 9-5 5-4-4-3 3" />
+                </svg>
+              </span>
+              <span className="agent-live-title">3. وكيل التحليل والتقارير</span>
+            </span>
             <span className="badge">
               {activeAgent === 'analytics_agent' ? 'يحلل الآن…' : 'محدّث'}
             </span>
           </div>
           {analyticsAgent ? (
             <>
-              <span className="small">
+              <span className="small tabular-num">
                 حركات: {analyticsAgent.movementsScanned} (وارد {analyticsAgent.inboundUnits} / صادر {analyticsAgent.outboundUnits})
               </span>
-              <span className="small">قيمة البيع: {analyticsAgent.sellingValue}</span>
-              <span className="hint">خسارة منتهي الصلاحية: {analyticsAgent.expiredCostLoss}</span>
+              <span className="small tabular-num">قيمة البيع: {analyticsAgent.sellingValue}</span>
+              <span className="hint tabular-num">خسارة منتهي الصلاحية: {analyticsAgent.expiredCostLoss}</span>
             </>
           ) : (
             <span className="muted small">في انتظار التقرير المالي…</span>

@@ -10,6 +10,13 @@ const CAMERA_ERROR_MESSAGES = {
   OverconstrainedError: 'تعذر تشغيل الكاميرا بالإعدادات المطلوبة.',
 };
 
+function formatZxingSymbology(result) {
+  const fmt = result?.getBarcodeFormat?.();
+  if (fmt == null) return null;
+  if (typeof fmt === 'string') return fmt;
+  return BarcodeFormat[fmt] ?? String(fmt);
+}
+
 export default function BarcodeScannerModal({ open, title = 'مسح الباركود بالكاميرا', onDetected, onClose }) {
   const videoRef = useRef(null);
   const controlsRef = useRef(null);
@@ -19,12 +26,16 @@ export default function BarcodeScannerModal({ open, title = 'مسح البارك
   const [selectedDeviceId, setSelectedDeviceId] = useState('');
   const [cameraError, setCameraError] = useState(null);
   const [starting, setStarting] = useState(false);
+  const [torchSupported, setTorchSupported] = useState(false);
+  const [torchOn, setTorchOn] = useState(false);
   const [manualCode, setManualCode] = useState('');
 
   useEffect(() => {
     if (!open) return undefined;
     detectedOnceRef.current = false;
     setCameraError(null);
+    setTorchSupported(false);
+    setTorchOn(false);
     setManualCode('');
 
     let cancelled = false;
@@ -37,15 +48,16 @@ export default function BarcodeScannerModal({ open, title = 'مسح البارك
       setStarting(true);
       try {
         const hints = new Map();
+        hints.set(DecodeHintType.TRY_HARDER, true);
         hints.set(DecodeHintType.POSSIBLE_FORMATS, [
           BarcodeFormat.EAN_13,
           BarcodeFormat.EAN_8,
           BarcodeFormat.UPC_A,
           BarcodeFormat.UPC_E,
-          BarcodeFormat.CODE_128,
-          BarcodeFormat.CODE_39,
           BarcodeFormat.DATA_MATRIX,
           BarcodeFormat.QR_CODE,
+          BarcodeFormat.CODE_128,
+          BarcodeFormat.CODE_39,
         ]);
         const reader = new BrowserMultiFormatReader(hints);
 
@@ -55,8 +67,20 @@ export default function BarcodeScannerModal({ open, title = 'مسح البارك
         }
 
         const constraints = selectedDeviceId
-          ? { video: { deviceId: { exact: selectedDeviceId } } }
-          : { video: { facingMode: { ideal: 'environment' } } };
+          ? {
+              video: {
+                deviceId: { exact: selectedDeviceId },
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+              },
+            }
+          : {
+              video: {
+                facingMode: { ideal: 'environment' },
+                width: { ideal: 1280 },
+                height: { ideal: 720 },
+              },
+            };
 
         const controls = await reader.decodeFromConstraints(constraints, videoRef.current, (result) => {
           if (cancelled || detectedOnceRef.current) return;
@@ -64,12 +88,13 @@ export default function BarcodeScannerModal({ open, title = 'مسح البارك
             const text = result.getText?.();
             if (text && text.trim()) {
               detectedOnceRef.current = true;
+              const zxingFormat = formatZxingSymbology(result);
               try {
                 controlsRef.current?.stop();
               } catch {
                 // ignore stop errors
               }
-              onDetected(text.trim());
+              onDetected(text.trim(), { zxingFormat });
             }
           }
         });
@@ -79,6 +104,18 @@ export default function BarcodeScannerModal({ open, title = 'مسح البارك
           return;
         }
         controlsRef.current = controls;
+
+        // فحص دعم الفلاش/الكشاف في الكاميرا الخلفية للهواتف
+        try {
+          const stream = videoRef.current?.srcObject;
+          const track = stream?.getVideoTracks?.()?.[0];
+          const caps = track?.getCapabilities?.();
+          if (!cancelled && caps?.torch) {
+            setTorchSupported(true);
+          }
+        } catch {
+          // تجاهل في المتصفحات التي لا تدعم getCapabilities
+        }
       } catch (err) {
         if (!cancelled) {
           const friendly = CAMERA_ERROR_MESSAGES[err?.name] ?? err?.message ?? 'تعذر تشغيل الكاميرا.';
@@ -104,11 +141,31 @@ export default function BarcodeScannerModal({ open, title = 'مسح البارك
 
   if (!open) return null;
 
+  async function toggleTorch() {
+    try {
+      if (controlsRef.current?.switchTorch) {
+        const next = !torchOn;
+        await controlsRef.current.switchTorch(next);
+        setTorchOn(next);
+        return;
+      }
+      const stream = videoRef.current?.srcObject;
+      const track = stream?.getVideoTracks?.()?.[0];
+      if (track?.applyConstraints) {
+        const next = !torchOn;
+        await track.applyConstraints({ advanced: [{ torch: next }] });
+        setTorchOn(next);
+      }
+    } catch {
+      setTorchSupported(false);
+    }
+  }
+
   function submitManual(event) {
     event.preventDefault();
     const cleaned = manualCode.trim();
     if (!cleaned) return;
-    onDetected(cleaned);
+    onDetected(cleaned, { zxingFormat: null });
   }
 
   return (
@@ -123,10 +180,26 @@ export default function BarcodeScannerModal({ open, title = 'مسح البارك
     >
       <div className="modal-card scanner-modal">
         <div className="card-head">
-          <h3 className="section-title">{title}</h3>
-          <button className="btn btn-ghost btn-sm" type="button" onClick={onClose}>
-            ✕ إغلاق
-          </button>
+          <div>
+            <h3 className="section-title" style={{ marginBottom: '0.15rem' }}>{title}</h3>
+            <span className="muted small">
+              يدعم EAN-13 وEAN-8 وUPC وGS1 DataMatrix وQR
+            </span>
+          </div>
+          <div className="btn-row" style={{ marginTop: 0 }}>
+            {torchSupported && (
+              <button
+                className={torchOn ? 'btn btn-primary btn-sm' : 'btn btn-soft btn-sm'}
+                type="button"
+                onClick={toggleTorch}
+              >
+                {torchOn ? 'إطفاء الكشاف' : 'تشغيل الكشاف'}
+              </button>
+            )}
+            <button className="btn btn-ghost btn-sm" type="button" onClick={onClose}>
+              ✕ إغلاق
+            </button>
+          </div>
         </div>
 
         {devices.length > 1 && (
@@ -170,7 +243,7 @@ export default function BarcodeScannerModal({ open, title = 'مسح البارك
                 id="manual-scan-code"
                 className="input"
                 dir="ltr"
-                placeholder="مثال: 6291000012345 أو (01)06291000012345(17)270831(10)LOT1"
+                placeholder="مثال: 6291000012345 أو (01)06291000012345(17)270831(10)LOT1(21)SER1"
                 value={manualCode}
                 onChange={(e) => setManualCode(e.target.value)}
               />

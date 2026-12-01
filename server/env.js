@@ -45,8 +45,12 @@ export const env = {
     const parsed = Number(process.env.AGENT_WATCH_INTERVAL_SECONDS || 30);
     return Number.isFinite(parsed) && parsed >= 10 && parsed <= 3600 ? Math.trunc(parsed) : 30;
   })(),
-  openserpUrl: optionalHttpUrl(firstNonEmpty(process.env.OPENSERP_URL, 'http://127.0.0.1:7000')),
-  searxngUrl: optionalHttpUrl(firstNonEmpty(process.env.SEARXNG_URL, 'http://127.0.0.1:8080')),
+  openserpUrl: optionalHttpUrl(process.env.OPENSERP_URL),
+  searxngUrl: optionalHttpUrl(process.env.SEARXNG_URL),
+  searchEngineTimeoutMs: (() => {
+    const parsed = Number(process.env.SEARCH_ENGINE_TIMEOUT_MS || 8000);
+    return Number.isFinite(parsed) && parsed >= 1500 && parsed <= 30000 ? Math.trunc(parsed) : 8000;
+  })(),
   safetyResearchIntervalMinutes: (() => {
     const parsed = Number(process.env.SAFETY_RESEARCH_INTERVAL_MINUTES || 60);
     return Number.isFinite(parsed) && parsed >= 5 && parsed <= 1440 ? Math.trunc(parsed) : 60;
@@ -68,7 +72,8 @@ export function configState() {
     agentWatchIntervalSeconds: env.agentWatchIntervalSeconds,
     openserpConfigured: Boolean(env.openserpUrl),
     searxngConfigured: Boolean(env.searxngUrl),
-    webSearchStatus: env.openserpUrl || env.searxngUrl ? 'configured' : 'not_configured',
+    searchEngineTimeoutMs: env.searchEngineTimeoutMs,
+    webSearchStatus: env.openserpUrl || env.searxngUrl ? 'configured_untested' : 'not_configured',
     safetyResearchIntervalMinutes: env.safetyResearchIntervalMinutes,
     safetyPersistVerified: env.safetyPersistVerified,
     ready: Boolean(env.supabaseUrl && env.anonKey && env.serviceRoleKey),

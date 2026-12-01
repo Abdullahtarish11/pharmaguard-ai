@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { api } from '../api.js';
 import { useApp } from '../context.jsx';
 import { formatDate } from '../labels.js';
+import AnimatedNumber from '../components/AnimatedNumber.jsx';
 
 const SEVERITY_LABELS = { high: 'حرج', medium: 'متوسط', low: 'منخفض' };
 const TYPE_LABELS = {
@@ -114,17 +115,17 @@ export default function Alerts() {
         {notice && <div className="alert alert-success">{notice}</div>}
 
         <div className="grid grid-3">
-          <div className="stat">
+          <div className={`stat kpi-stat-card ${counts.high > 0 ? 'kpi-danger' : ''}`}>
             <span>تنبيهات حرجة</span>
-            <strong>{counts.high}</strong>
+            <strong><AnimatedNumber value={counts.high} /></strong>
           </div>
-          <div className="stat">
+          <div className={`stat kpi-stat-card ${counts.medium > 0 ? 'kpi-warn' : ''}`}>
             <span>تنبيهات متوسطة</span>
-            <strong>{counts.medium}</strong>
+            <strong><AnimatedNumber value={counts.medium} /></strong>
           </div>
-          <div className="stat">
+          <div className="stat kpi-stat-card kpi-dark">
             <span>إجمالي التنبيهات</span>
-            <strong>{alerts.length}</strong>
+            <strong><AnimatedNumber value={alerts.length} /></strong>
           </div>
         </div>
 

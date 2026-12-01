@@ -131,6 +131,7 @@ test('المسارات المحمية ترفض الطلبات بدون جلسة'
     ['GET', '/api/agent/stream'],
     ['GET', '/api/agent/sweep/latest'],
     ['POST', '/api/agent/sweep'],
+    ['POST', '/api/agent/barcode/lookup', { rawCode: '6291000012345' }],
   ]) {
     const response = await fetch(`${BASE}${route}`, {
       method,

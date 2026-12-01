@@ -225,3 +225,107 @@ export async function searchPubMedInteraction(
     };
   }
 }
+
+/**
+ * يبحث في PubMed عن الأبحاث والمراجعات السريرية المتعلقة بدواء مفرد (يُستخدم في فحص الباركود الذكي).
+ */
+export async function searchPubMedDrug(drugTerm, { fetchImpl = fetch, maxResults = 3 } = {}) {
+  const clean = String(drugTerm ?? '').trim();
+  const retrievedAt = new Date().toISOString();
+  if (!clean) {
+    return {
+      ok: false,
+      source: 'PubMed',
+      issuer: 'NCBI PubMed (National Library of Medicine)',
+      totalCount: 0,
+      articles: [],
+      sourceUrl: null,
+      retrievedAt,
+      error: 'يجب تمرير اسم الدواء للبحث في PubMed.',
+    };
+  }
+
+  const cacheKey = `single::${clean.toLowerCase()}::${maxResults}`;
+  const cached = cache.get(cacheKey);
+  if (cached && Date.now() - cached.at < CACHE_TTL_MS && fetchImpl === fetch) {
+    return cached.value;
+  }
+
+  const term = `("${clean}"[Title/Abstract] AND ("clinical trial"[Publication Type] OR "review"[Publication Type] OR "pharmacology"[MeSH Terms] OR "adverse effects"[Subheading] OR "therapeutic use"[Subheading]))`;
+  const searchUrl = `${EUTILS_BASE}/esearch.fcgi?db=pubmed&term=${encodeURIComponent(term)}&retmode=json&retmax=${maxResults}&sort=relevance`;
+
+  try {
+    const searchRes = await fetchPubMedJson(searchUrl, fetchImpl);
+    const idList = Array.isArray(searchRes?.esearchresult?.idlist) ? searchRes.esearchresult.idlist : [];
+    const totalCount = Number(searchRes?.esearchresult?.count ?? 0) || 0;
+
+    if (idList.length === 0) {
+      const empty = {
+        ok: true,
+        source: 'PubMed',
+        issuer: 'NCBI PubMed (National Library of Medicine)',
+        totalCount: 0,
+        articles: [],
+        sourceUrl: searchUrl,
+        retrievedAt,
+        error: null,
+      };
+      if (fetchImpl === fetch) cache.set(cacheKey, { at: Date.now(), value: empty });
+      return empty;
+    }
+
+    const idsParam = idList.slice(0, maxResults).join(',');
+    const summaryUrl = `${EUTILS_BASE}/esummary.fcgi?db=pubmed&id=${encodeURIComponent(idsParam)}&retmode=json`;
+    const summaryRes = await fetchPubMedJson(summaryUrl, fetchImpl);
+
+    let abstracts = new Map();
+    try {
+      const efetchUrl = `${EUTILS_BASE}/efetch.fcgi?db=pubmed&id=${encodeURIComponent(idList.slice(0, 2).join(','))}&retmode=xml`;
+      const xml = await fetchPubMedText(efetchUrl, fetchImpl);
+      abstracts = parseAbstractsFromXml(xml);
+    } catch {
+      // تبقى البيانات الببليوغرافية صالحة
+    }
+
+    const resultMap = summaryRes?.result ?? {};
+    const articles = idList
+      .map((pmid) => {
+        const item = resultMap[pmid];
+        if (!item) return null;
+        return {
+          pmid: String(pmid),
+          title: String(item.title ?? '').trim(),
+          journal: item.fulljournalname || item.source || 'PubMed Indexed Journal',
+          publishedDate: item.pubdate || item.epubdate || null,
+          sourceUrl: `https://pubmed.ncbi.nlm.nih.gov/${pmid}/`,
+          abstractExcerpt: abstracts.get(String(pmid)) ?? null,
+        };
+      })
+      .filter(Boolean);
+
+    const out = {
+      ok: true,
+      source: 'PubMed',
+      issuer: 'NCBI PubMed (National Library of Medicine)',
+      totalCount,
+      articles,
+      sourceUrl: articles[0]?.sourceUrl || searchUrl,
+      retrievedAt,
+      error: null,
+    };
+
+    if (fetchImpl === fetch) cache.set(cacheKey, { at: Date.now(), value: out });
+    return out;
+  } catch (error) {
+    return {
+      ok: false,
+      source: 'PubMed',
+      issuer: 'NCBI PubMed (National Library of Medicine)',
+      totalCount: 0,
+      articles: [],
+      sourceUrl: searchUrl,
+      retrievedAt,
+      error: error?.name === 'TimeoutError' ? 'انتهت مهلة الاتصال بـ PubMed' : String(error?.message ?? error),
+    };
+  }
+}

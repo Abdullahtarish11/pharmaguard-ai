@@ -80,16 +80,23 @@ function shapeLabel(raw, apiUrl) {
     brandNames: Array.isArray(openfda.brand_name) ? openfda.brand_name : [],
     genericNames: Array.isArray(openfda.generic_name) ? openfda.generic_name : [],
     substanceNames: Array.isArray(openfda.substance_name) ? openfda.substance_name : [],
+    dosageForms: Array.isArray(openfda.dosage_form) ? openfda.dosage_form : [],
+    routes: Array.isArray(openfda.route) ? openfda.route : [],
+    upcs: Array.isArray(openfda.upc) ? openfda.upc : [],
+    packageNdcs: Array.isArray(openfda.package_ndc) ? openfda.package_ndc : [],
     rxcuis: Array.isArray(openfda.rxcui) ? openfda.rxcui : [],
     manufacturer: openfda.manufacturer_name?.[0] ?? null,
     issuer: 'U.S. FDA / openFDA Drug Label',
     apiUrl,
     dailyMedUrl: setId ? `https://dailymed.nlm.nih.gov/dailymed/drugInfo.cfm?setid=${encodeURIComponent(setId)}` : null,
     sections: {
+      description: firstText(raw?.description, 2500),
+      indicationsAndUsage: firstText(raw?.indications_and_usage, 3500),
       boxedWarning: firstText(raw?.boxed_warning, 3500),
       contraindications: firstText(raw?.contraindications, 4000),
       drugInteractions: firstText(raw?.drug_interactions, 8000),
       warningsAndCautions: firstText(raw?.warnings_and_cautions ?? raw?.warnings, 4000),
+      adverseReactions: firstText(raw?.adverse_reactions, 3500),
       dosageAndAdministration: firstText(raw?.dosage_and_administration, 3000),
       useInSpecificPopulations: firstText(raw?.use_in_specific_populations, 3000),
       pregnancy: firstText(raw?.pregnancy, 2000),
@@ -98,8 +105,118 @@ function shapeLabel(raw, apiUrl) {
       nursingMothers: firstText(raw?.nursing_mothers, 1500),
       renalImpairment: firstText(raw?.renal_impairment, 1500),
       hepaticImpairment: firstText(raw?.hepatic_impairment, 1500),
+      splProductDataElements: firstText(raw?.spl_product_data_elements, 2000),
     },
   };
+}
+
+/**
+ * يبحث مباشرة في openFDA بالباركود العالمي (UPC / GTIN / NDC).
+ */
+export async function fetchOpenFdaByBarcode(
+  { gtin = null, barcode = null, candidates = [], ndcCandidates = [] } = {},
+  { fetchImpl = fetch } = {},
+) {
+  const retrievedAt = new Date().toISOString();
+  const upcTerms = [
+    ...new Set(
+      [barcode, gtin, ...(Array.isArray(candidates) ? candidates : [])]
+        .map((v) => String(v ?? '').replace(/[^0-9A-Za-z-]/g, '').trim())
+        .filter((v) => v.length >= 8),
+    ),
+  ].slice(0, 6);
+
+  const ndcTerms = [
+    ...new Set(
+      (Array.isArray(ndcCandidates) ? ndcCandidates : [])
+        .map((v) => String(v ?? '').replace(/[^0-9-]/g, '').trim())
+        .filter((v) => v.length >= 9),
+    ),
+  ].slice(0, 4);
+
+  const cacheKey = `barcode::${upcTerms.join(',')}::${ndcTerms.join(',')}`;
+  const cached = cache.get(cacheKey);
+  if (cached && Date.now() - cached.at < CACHE_TTL_MS && fetchImpl === fetch) {
+    return cached.value;
+  }
+
+  const attempts = [];
+  for (const upc of upcTerms) {
+    attempts.push(`openfda.upc:"${upc}"`);
+  }
+  for (const ndc of ndcTerms) {
+    attempts.push(`openfda.package_ndc:"${ndc}"`);
+  }
+
+  if (attempts.length === 0) {
+    return {
+      ok: true,
+      source: 'openFDA',
+      issuer: 'U.S. FDA / openFDA Drug Label',
+      found: false,
+      labels: [],
+      primaryLabel: null,
+      matchedBy: null,
+      sourceUrl: null,
+      retrievedAt,
+      error: null,
+    };
+  }
+
+  try {
+    let lastApiUrl = null;
+    for (const expr of attempts) {
+      const res = await queryOpenFdaUrl(expr, fetchImpl);
+      lastApiUrl = res.apiUrl;
+      if (res.found && res.results.length > 0) {
+        const labels = res.results.map((r) => shapeLabel(r, res.apiUrl));
+        const output = {
+          ok: true,
+          source: 'openFDA',
+          issuer: 'U.S. FDA / openFDA Drug Label',
+          found: true,
+          labels,
+          primaryLabel: labels[0],
+          matchedBy: expr.startsWith('openfda.upc') ? 'upc' : 'package_ndc',
+          sourceUrl: labels[0].dailyMedUrl || res.apiUrl,
+          apiUrl: res.apiUrl,
+          retrievedAt,
+          error: null,
+        };
+        if (fetchImpl === fetch) cache.set(cacheKey, { at: Date.now(), value: output });
+        return output;
+      }
+    }
+
+    const notFound = {
+      ok: true,
+      source: 'openFDA',
+      issuer: 'U.S. FDA / openFDA Drug Label',
+      found: false,
+      labels: [],
+      primaryLabel: null,
+      matchedBy: null,
+      sourceUrl: lastApiUrl,
+      apiUrl: lastApiUrl,
+      retrievedAt,
+      error: null,
+    };
+    if (fetchImpl === fetch) cache.set(cacheKey, { at: Date.now(), value: notFound });
+    return notFound;
+  } catch (error) {
+    return {
+      ok: false,
+      source: 'openFDA',
+      issuer: 'U.S. FDA / openFDA Drug Label',
+      found: false,
+      labels: [],
+      primaryLabel: null,
+      matchedBy: null,
+      sourceUrl: OPENFDA_LABEL_URL,
+      retrievedAt,
+      error: error?.name === 'TimeoutError' ? 'انتهت مهلة الاتصال بـ openFDA' : String(error?.message ?? error),
+    };
+  }
 }
 
 /**

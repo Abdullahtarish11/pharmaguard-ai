@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { api } from '../api.js';
 import { useApp } from '../context.jsx';
 import { formatDate } from '../labels.js';
+import AnimatedNumber from '../components/AnimatedNumber.jsx';
 
 const MOVEMENT_LABELS = {
   receive: 'استلام',
@@ -106,32 +107,42 @@ export default function Reports() {
 
         {summary && (
           <div className="grid grid-3" style={{ marginTop: '0.6rem' }}>
-            <div className="stat">
+            <div className="stat kpi-stat-card">
               <span>الأدوية</span>
-              <strong>{summary.counts?.medicines ?? 0}</strong>
+              <strong><AnimatedNumber value={summary.counts?.medicines ?? 0} /></strong>
               <span className="hint">نشط: {summary.counts?.activeMedicines ?? 0}</span>
             </div>
-            <div className="stat">
+            <div className="stat kpi-stat-card">
               <span>الدفعات</span>
-              <strong>{summary.counts?.batches ?? 0}</strong>
+              <strong><AnimatedNumber value={summary.counts?.batches ?? 0} /></strong>
               <span className="hint">حركات: {summary.counts?.movements ?? 0}</span>
             </div>
-            <div className="stat">
+            <div className="stat kpi-stat-card">
               <span>الوحدات القابلة للصرف</span>
-              <strong>{summary.units?.sellable ?? 0}</strong>
+              <strong><AnimatedNumber value={summary.units?.sellable ?? 0} /></strong>
               <span className="hint">منتهية: {summary.units?.expired ?? 0}</span>
             </div>
-            <div className="stat">
+            <div className="stat kpi-stat-card kpi-dark">
               <span>قيمة المخزون (تكلفة)</span>
-              <strong>{summary.value?.cost ?? 0}</strong>
+              <strong>
+                <AnimatedNumber
+                  value={summary.value?.cost ?? 0}
+                  decimals={(Number(summary.value?.cost) || 0) % 1 !== 0 ? 2 : 0}
+                />
+              </strong>
             </div>
-            <div className="stat">
+            <div className="stat kpi-stat-card kpi-dark">
               <span>قيمة المخزون (بيع)</span>
-              <strong>{summary.value?.selling ?? 0}</strong>
+              <strong>
+                <AnimatedNumber
+                  value={summary.value?.selling ?? 0}
+                  decimals={(Number(summary.value?.selling) || 0) % 1 !== 0 ? 2 : 0}
+                />
+              </strong>
             </div>
-            <div className="stat">
+            <div className={`stat kpi-stat-card ${(data?.alertCounts?.high ?? 0) > 0 ? 'kpi-danger' : (data?.alertCounts?.total ?? 0) > 0 ? 'kpi-warn' : ''}`}>
               <span>التنبيهات</span>
-              <strong>{data?.alertCounts?.total ?? 0}</strong>
+              <strong><AnimatedNumber value={data?.alertCounts?.total ?? 0} /></strong>
               <span className="hint">حرجة: {data?.alertCounts?.high ?? 0}</span>
             </div>
           </div>

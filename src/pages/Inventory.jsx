@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Link } from 'react-router-dom';
 import { api } from '../api.js';
 import { useApp } from '../context.jsx';
 import BarcodeScannerModal from '../components/BarcodeScannerModal.jsx';
 import DrugAutocompleteInput from '../components/DrugAutocompleteInput.jsx';
+import AnimatedNumber from '../components/AnimatedNumber.jsx';
 import { findMedicineByBarcode, parseBarcodePayload, pickFefoBatchForMedicine } from '../barcode.js';
 import {
   PDF_INTERACTIONS,
@@ -459,6 +461,9 @@ export default function Inventory() {
             <button className="btn btn-primary" type="button" onClick={() => setScanModalMode('quick')}>
               📷 مسح باركود
             </button>
+            <Link className="btn btn-soft" to="/app/agent?tab=barcode">
+              فحص باركود ذكي
+            </Link>
             <button className="btn btn-soft" type="button" onClick={load} disabled={busy}>
               {busy ? 'جارٍ التحديث…' : 'تحديث'}
             </button>
@@ -521,39 +526,45 @@ export default function Inventory() {
                 إخفاء
               </button>
             </div>
-            {scanMatch.medicine && (
-              <div className="btn-row" style={{ marginTop: '0.25rem' }}>
-                {canWrite && scanMatch.fefoBatch && (
-                  <button
-                    className="btn btn-primary btn-sm"
-                    type="button"
-                    onClick={() => {
-                      setAdjust({ batchId: scanMatch.fefoBatch.id, type: 'dispense', quantity: '', note: '' });
-                      adjustSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                      setTimeout(() => adjustQtyInputRef.current?.focus(), 200);
-                    }}
-                  >
-                    صرف FEFO ({scanMatch.fefoBatch.batchNumber ?? 'دفعة'} — {scanMatch.fefoBatch.expiryDate ?? 'بلا تاريخ'})
-                  </button>
-                )}
-                {canWrite && (
-                  <button
-                    className="btn btn-soft btn-sm"
-                    type="button"
-                    onClick={() => {
-                      setBatchForm((prev) => ({
-                        ...prev,
-                        medicineId: scanMatch.medicine.id,
-                        batchNumber: scanMatch.parsed.batchNumber ?? prev.batchNumber,
-                        expiryDate: scanMatch.parsed.expiryDate ?? prev.expiryDate,
-                      }));
-                      batchSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
-                      setTimeout(() => batchQtyInputRef.current?.focus(), 200);
-                    }}
-                  >
-                    تعبئة إضافة دفعة
-                  </button>
-                )}
+            <div className="btn-row" style={{ marginTop: '0.25rem' }}>
+              <Link
+                className="btn btn-soft btn-sm"
+                to={`/app/agent?tab=barcode&code=${encodeURIComponent(scanMatch.parsed.raw || scanMatch.parsed.barcode)}`}
+              >
+                فحص ذكي متعدد المصادر
+              </Link>
+              {scanMatch.medicine && canWrite && scanMatch.fefoBatch && (
+                <button
+                  className="btn btn-primary btn-sm"
+                  type="button"
+                  onClick={() => {
+                    setAdjust({ batchId: scanMatch.fefoBatch.id, type: 'dispense', quantity: '', note: '' });
+                    adjustSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    setTimeout(() => adjustQtyInputRef.current?.focus(), 200);
+                  }}
+                >
+                  صرف FEFO ({scanMatch.fefoBatch.batchNumber ?? 'دفعة'} — {scanMatch.fefoBatch.expiryDate ?? 'بلا تاريخ'})
+                </button>
+              )}
+              {scanMatch.medicine && canWrite && (
+                <button
+                  className="btn btn-soft btn-sm"
+                  type="button"
+                  onClick={() => {
+                    setBatchForm((prev) => ({
+                      ...prev,
+                      medicineId: scanMatch.medicine.id,
+                      batchNumber: scanMatch.parsed.batchNumber ?? prev.batchNumber,
+                      expiryDate: scanMatch.parsed.expiryDate ?? prev.expiryDate,
+                    }));
+                    batchSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                    setTimeout(() => batchQtyInputRef.current?.focus(), 200);
+                  }}
+                >
+                  تعبئة إضافة دفعة
+                </button>
+              )}
+              {scanMatch.medicine && (
                 <button
                   className="btn btn-ghost btn-sm"
                   type="button"
@@ -561,23 +572,25 @@ export default function Inventory() {
                 >
                   تصفية الجدول
                 </button>
-              </div>
-            )}
+              )}
+            </div>
           </div>
         )}
         <div className="grid grid-3" style={{ marginTop: '0.9rem' }}>
-          <div className="stat">
+          <div className="stat kpi-stat-card">
             <span>أصناف</span>
-            <strong>{medicines.length}</strong>
+            <strong><AnimatedNumber value={medicines.length} /></strong>
           </div>
-          <div className="stat">
+          <div className="stat kpi-stat-card kpi-dark">
             <span>دفعات</span>
-            <strong>{batches.length}</strong>
+            <strong><AnimatedNumber value={batches.length} /></strong>
           </div>
-          <div className="stat">
+          <div className="stat kpi-stat-card">
             <span>وحدات متاحة للصرف</span>
             <strong>
-              {medicines.reduce((total, medicine) => total + (Number(medicine.availableUnits) || 0), 0)}
+              <AnimatedNumber
+                value={medicines.reduce((total, medicine) => total + (Number(medicine.availableUnits) || 0), 0)}
+              />
             </strong>
           </div>
         </div>

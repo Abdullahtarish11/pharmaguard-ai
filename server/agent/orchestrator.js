@@ -22,6 +22,13 @@ import { severityArabicLabel } from '../safety/severity.js';
 import { CLINICAL_DISCLAIMER } from '../safety/constants.js';
 import { normalizeArabicText } from '../safety/bilingual.js';
 import { analyzeQuestion } from './nlu.js';
+import {
+  buildExternalSearchSection,
+  buildGeneralSearchQueries,
+  buildMedicalDrugInfoSection,
+  buildStructuredSourcesFromWeb,
+  summarizeClinicalTextInArabic,
+} from './arabicSynthesizer.js';
 
 export const AGENT_META_MAP = Object.freeze({
   inventory_agent: {
@@ -826,9 +833,9 @@ function buildInteractionAndExplanationSection({
         lines.push(`• ${m}`);
       }
     } else if (snippetTexts.length > 0) {
-      lines.push('ملخص السبب وفق النص المسجّل في المصدر (دون إضافة استنتاج خارجي):');
+      lines.push('ملخص السبب وفق النص المسجّل في المصدر (مصاغًا بالعربية دون استنتاج خارجي):');
       for (const txt of snippetTexts.slice(0, 3)) {
-        lines.push(`• ${String(txt).slice(0, 260)}`);
+        lines.push(`• ${summarizeClinicalTextInArabic(txt)}`);
       }
     } else {
       lines.push(
@@ -863,13 +870,13 @@ function buildInteractionAndExplanationSection({
         evidenceRows.push([
           ev.sourceName ?? 'مصدر رسمي',
           effectiveExternal?.classification?.label ?? 'دليل مرجعي',
-          String(ev.originalText ?? '').slice(0, 180),
+          summarizeClinicalTextInArabic(ev.originalText ?? ''),
         ]);
       }
       tables.push({
         id: 'interaction_explanation_sources',
         title: 'الأدلة والمصادر المفسّرة للتداخل',
-        columns: ['المصدر', 'التصنيف / الشدة', 'النص المرجعي'],
+        columns: ['المصدر', 'التصنيف / الشدة', 'الملخص المرجعي'],
         rows: evidenceRows,
       });
     }
@@ -965,11 +972,11 @@ function buildInteractionAndExplanationSection({
       tables.push({
         id: 'external_interaction_evidences',
         title: 'أدلة المصادر الطبية الرسمية',
-        columns: ['المصدر', 'التاريخ', 'المقتطف المرجعي'],
+        columns: ['المصدر', 'التاريخ', 'الملخص المرجعي بالعربية'],
         rows: effectiveExternal.evidences.slice(0, 5).map((ev) => [
           ev.sourceName ?? 'مصدر رسمي',
           ev.publishedDate ?? '—',
-          String(ev.originalText ?? '').slice(0, 200),
+          summarizeClinicalTextInArabic(ev.originalText ?? ''),
         ]),
       });
     }
@@ -1025,7 +1032,7 @@ function buildMovementsSection({ movements, medicines }) {
   return { lines, facts, tables };
 }
 
-function buildStockLookupSection({ medicines, batches, summary, targetMedicine, now }) {
+function buildStockLookupSection({ medicines, batches, summary, targetMedicine, inquiredDrugs = [], now }) {
   const lines = [];
   const facts = [];
   const tables = [];
@@ -1071,6 +1078,11 @@ function buildStockLookupSection({ medicines, batches, summary, targetMedicine, 
         ]),
       });
     }
+  } else if (inquiredDrugs.length > 0) {
+    const ext = inquiredDrugs[0];
+    lines.push(
+      `دواء «${ext.name}${ext.scientificName && ext.scientificName !== ext.name ? ` (${ext.scientificName})` : ''}» غير مسجّل حاليًا في مخزون صيدليتك (الرصيد: 0).`,
+    );
   } else {
     const totalUnits = summary?.units?.total ?? 0;
     const sellableUnits = summary?.units?.sellable ?? 0;
@@ -1132,6 +1144,18 @@ function suggestFollowUps(primaryFacet, { effectiveDrugs = [], alerts = [] } = {
       return ['هل يوجد تداخل بين Simvastatin و Clarithromycin؟', 'لماذا ارتفعت التنبيهات؟'];
     case 'interaction_explanation':
       return ['فحص تداخلات المخزون الحالية', 'أعطني ملخصًا عن أداء الصيدلية.', 'ما الفرق بين التداخل الموثق والاشتباه؟'];
+    case 'medical_drug_info':
+      if (effectiveDrugs.length >= 1) {
+        const dName = effectiveDrugs[0].name;
+        return [
+          `كم رصيد ${dName} في المخزون؟`,
+          `هل ${dName} عادي للحامل؟`,
+          `هل يوجد تداخل بين ${dName} والوارفارين؟`,
+        ];
+      }
+      return ['أشتي أعرف الآثار الجانبية للأموكسيسيلين', 'هل الإيبوبروفين عادي للحامل؟', 'فحص تداخلات المخزون الحالية'];
+    case 'external_web_search':
+      return ['ما الأدوية التي نحتاج إلى شرائها؟', 'فحص تداخلات المخزون الحالية', 'أعطني ملخصًا عن أداء الصيدلية.'];
     default:
       if (alerts.length > 0) {
         return ['لماذا ارتفعت التنبيهات؟', 'ما الأدوية التي نحتاج إلى شرائها؟', 'أعطني ملخصًا عن أداء الصيدلية.'];
@@ -1151,6 +1175,8 @@ export function orchestrateAgentQuery({
   movements = [],
   interactionData = { available: false, rows: [], pairMatches: [] },
   externalSafetyResult = null,
+  singleMedicineResult = null,
+  externalSearchResult = null,
   safetyStatus = null,
   nluAnalysis = null,
   now = new Date(),
@@ -1163,11 +1189,12 @@ export function orchestrateAgentQuery({
     const quickOptions = suggestFollowUps('general', { alerts });
     return {
       answer: [
-        'سؤالك غير محدد بما يكفي لأعطيك إجابة دقيقة من بيانات الصيدلية.',
-        'هل تقصد الاستفسار عن: النواقص وطلبات الشراء، صلاحية الدفعات وترتيب FEFO، سبب ارتفاع التنبيهات، تداخل دوائي محدد، أم ملخص أداء الصيدلية؟',
+        'سؤالك غير محدد بما يكفي لأعطيك إجابة دقيقة من بيانات الصيدلية أو المصادر الطبية.',
+        'هل تقصد الاستفسار عن: النواقص وطلبات الشراء، صلاحية الدفعات وترتيب FEFO، سبب ارتفاع التنبيهات، معلومات أو تداخل دواء محدد، أم بحثًا طبيًا عامًا؟',
       ].join('\n'),
       intent: 'clarification',
       primaryFacet: 'clarification',
+      outputLanguage: analysis.requestedOutputLanguage || 'ar',
       agent: AGENT_META_MAP.analytics_agent,
       agentsUsed: [AGENT_META_MAP.analytics_agent],
       facts: [],
@@ -1181,18 +1208,20 @@ export function orchestrateAgentQuery({
         facets: [],
       },
       externalSafetyResult: null,
+      webSearchMeta: null,
     };
   }
 
   const allLines = [];
   const allFacts = [];
   const allTables = [];
+  const collectedRichSources = [];
   const facetsToExecute =
     analysis.activeFacets.length > 0
       ? analysis.activeFacets.map((f) => f.id)
       : [analysis.primaryFacet];
 
-  // تجنب تكرار أقسام متداخلة عند شمولها في pharmacy_performance أو interaction_explanation
+  // تجنب تكرار أقسام متداخلة عند شمولها في pharmacy_performance أو interaction_explanation أو medical_drug_info + stock_lookup
   const dedupedFacets = [];
   for (const f of facetsToExecute) {
     if (f === 'pharmacy_performance') {
@@ -1202,6 +1231,10 @@ export function orchestrateAgentQuery({
     }
     if (f === 'interaction_explanation' && dedupedFacets.includes('interaction_check')) continue;
     if (f === 'interaction_check' && facetsToExecute.includes('interaction_explanation')) continue;
+    // إذا كان medical_drug_info سيعرض توفر الدواء الفردي مع النشرة، فلا نكرر stock_lookup فقط عند وجود دواء مدمج ما لم يكن stock_lookup أعلى صراحةً
+    if (f === 'stock_lookup' && facetsToExecute.includes('medical_drug_info') && analysis.effectiveDrugs.length === 1 && facetsToExecute[0] === 'medical_drug_info') {
+      continue;
+    }
     dedupedFacets.push(f);
   }
 
@@ -1214,7 +1247,7 @@ export function orchestrateAgentQuery({
     } else if (facet === 'batch_comparison') {
       section = buildBatchComparisonSection({ medicines, batches });
     } else if (facet === 'fefo_guidance') {
-      const targetMed = analysis.mentionedMedicines[0] ?? null;
+      const targetMed = analysis.mentionedMedicines[0] ?? analysis.effectiveDrugs.find((d) => d.medicine)?.medicine ?? null;
       section = buildFefoImpactSection({ medicines, batches, targetMedicine: targetMed, question, now });
     } else if (facet === 'alert_diagnosis') {
       section = buildAlertDiagnosisSection({ alerts, storedAlerts, medicines, movements, safetyStatus });
@@ -1236,11 +1269,34 @@ export function orchestrateAgentQuery({
         externalSafetyResult,
         safetyStatus,
       });
+    } else if (facet === 'medical_drug_info') {
+      section = buildMedicalDrugInfoSection({
+        question,
+        effectiveDrugs: analysis.effectiveDrugs,
+        medicines,
+        batches,
+        singleMedicineResult,
+        externalSearchResult,
+        now,
+      });
+    } else if (facet === 'external_web_search') {
+      section = buildExternalSearchSection({
+        question,
+        externalSearchResult,
+        analysis,
+      });
     } else if (facet === 'movements_analytics') {
       section = buildMovementsSection({ movements, medicines });
     } else if (facet === 'stock_lookup') {
-      const targetMed = analysis.mentionedMedicines[0] ?? null;
-      section = buildStockLookupSection({ medicines, batches, summary, targetMedicine: targetMed, now });
+      const targetMed = analysis.mentionedMedicines[0] ?? analysis.effectiveDrugs.find((d) => d.medicine)?.medicine ?? null;
+      section = buildStockLookupSection({
+        medicines,
+        batches,
+        summary,
+        targetMedicine: targetMed,
+        inquiredDrugs: analysis.effectiveDrugs,
+        now,
+      });
     } else if (facet === 'conceptual_help') {
       section = buildConceptualSection(question);
     }
@@ -1250,38 +1306,105 @@ export function orchestrateAgentQuery({
       allLines.push(...section.lines);
       allFacts.push(...section.facts);
       allTables.push(...section.tables);
+      if (Array.isArray(section.richSources)) {
+        collectedRichSources.push(...section.richSources);
+      }
     }
   }
 
-  if (medicines.length === 0 && batches.length === 0 && !dedupedFacets.every((f) => f === 'conceptual_help' || f === 'interaction_check' || f === 'interaction_explanation')) {
+  const nonInventoryFacets = new Set([
+    'conceptual_help',
+    'interaction_check',
+    'interaction_explanation',
+    'medical_drug_info',
+    'external_web_search',
+  ]);
+  if (medicines.length === 0 && batches.length === 0 && !dedupedFacets.every((f) => nonInventoryFacets.has(f))) {
     allLines.push('ملاحظة: قاعدة بيانات صيدليتك لا تحتوي أدوية أو دفعات بعد، لذا تعكس الأرقام الصفرية الحالة الفعلية المسجّلة.');
   }
 
-  const agentsUsed = analysis.agentsToRun.map((id) => AGENT_META_MAP[id]).filter(Boolean);
+  // ضمان التنسيق متعدد الوكلاء عندما يدمج السؤال مخزونًا مع سلامة/بحث
+  const agentSet = new Set(analysis.agentsToRun);
+  if (dedupedFacets.some((f) => f === 'medical_drug_info') && analysis.effectiveDrugs.some((d) => d.inInventory)) {
+    agentSet.add('inventory_agent');
+    agentSet.add('safety_agent');
+  }
+  const agentsUsed = [...agentSet].map((id) => AGENT_META_MAP[id]).filter(Boolean);
   const primaryAgent = agentsUsed[0] ?? AGENT_META_MAP.inventory_agent;
 
-  const sources = [{ name: 'قاعدة بيانات الصيدلية (Supabase)', category: 'database', updatedAt: generatedAt }];
-  if (dedupedFacets.some((f) => f === 'interaction_check' || f === 'interaction_explanation')) {
-    sources.push({ name: 'جدول التداخلات المحلي (drug_interactions)', category: 'database', updatedAt: generatedAt });
+  // بناء قائمة المصادر الموحدة (قاعدة الصيدلية + المصادر الرسمية + روابط الويب والتواريخ)
+  const sources = [];
+  const seenSourceKeys = new Set();
+  const pushSource = (src) => {
+    if (!src?.name) return;
+    const k = src.url || src.name;
+    if (seenSourceKeys.has(k)) return;
+    seenSourceKeys.add(k);
+    sources.push(src);
+  };
+
+  if (!dedupedFacets.every((f) => f === 'conceptual_help' || f === 'external_web_search')) {
+    pushSource({ name: 'قاعدة بيانات الصيدلية (Supabase)', category: 'database', updatedAt: generatedAt });
   }
-  if (externalSafetyResult) {
-    sources.push({
+  if (dedupedFacets.some((f) => f === 'interaction_check' || f === 'interaction_explanation')) {
+    pushSource({ name: 'جدول التداخلات المحلي (drug_interactions)', category: 'database', updatedAt: generatedAt });
+  }
+  if (externalSafetyResult || singleMedicineResult) {
+    pushSource({
       name: 'المصادر الطبية الرسمية (RxNorm / openFDA / DailyMed / PubMed)',
       category: 'official_medical',
-      updatedAt: externalSafetyResult.checkedAt || generatedAt,
+      updatedAt: externalSafetyResult?.checkedAt || singleMedicineResult?.analyzedAt || generatedAt,
     });
+    for (const ev of externalSafetyResult?.evidences ?? []) {
+      if (ev.sourceUrl) {
+        pushSource({
+          name: `${ev.sourceName ?? 'مرجع رسمي'}${ev.publishedDate ? ` (${String(ev.publishedDate).slice(0, 10)})` : ''}`,
+          title: ev.title || ev.sourceName,
+          url: ev.sourceUrl,
+          publishedDate: ev.publishedDate ?? null,
+          category: 'official_medical',
+          tierLabel: 'مرجع طبي رسمي',
+        });
+      }
+    }
+    if ((externalSafetyResult?.webSearchResults ?? []).length > 0) {
+      for (const ws of buildStructuredSourcesFromWeb(externalSafetyResult.webSearchResults, 4)) {
+        pushSource(ws);
+      }
+    }
   } else if (safetyStatus?.pharmacy?.lastCompletedAt) {
-    sources.push({
+    pushSource({
       name: 'مراقب سلامة الأدوية الحي',
       category: 'safety_worker',
       updatedAt: safetyStatus.pharmacy.lastCompletedAt,
     });
   }
+  for (const rs of collectedRichSources) {
+    pushSource(rs);
+  }
+
+  const webMetaSource = externalSearchResult || externalSafetyResult?.webSearch || null;
+  const webSearchMeta = webMetaSource
+    ? {
+        configured: Boolean(webMetaSource.configured),
+        ok: Boolean(webMetaSource.ok),
+        engineUsed: webMetaSource.engineUsed ?? null,
+        enginesAttempted: webMetaSource.enginesAttempted ?? [],
+        fallbackUsed: Boolean(webMetaSource.fallbackUsed),
+        primaryFailed: Boolean(webMetaSource.primaryFailed),
+        durationMs: webMetaSource.durationMs ?? null,
+        status: webMetaSource.status ?? null,
+        statusLabel: webMetaSource.statusLabel ?? null,
+        unavailableReason: webMetaSource.unavailableReason ?? null,
+        attempts: webMetaSource.attempts ?? [],
+      }
+    : null;
 
   return {
     answer: allLines.join('\n'),
     intent: analysis.backCompatIntent,
     primaryFacet: analysis.primaryFacet,
+    outputLanguage: analysis.requestedOutputLanguage || 'ar',
     agent: primaryAgent,
     agentsUsed: agentsUsed.length > 0 ? agentsUsed : [primaryAgent],
     facts: allFacts,
@@ -1298,5 +1421,153 @@ export function orchestrateAgentQuery({
       facets: dedupedFacets,
     },
     externalSafetyResult,
+    singleMedicineResult,
+    webSearchMeta,
   };
+}
+
+/**
+ * غلاف تنفيذي غير متزامن للمنسّق المركزي يشغّل الأدوات الفعلية المطلوبة (قاعدة الصيدلية + سلامة الأدوية + البحث الخارجي OpenSERP/SearXNG)
+ * ويُعيد النتيجة العربية الموحّدة.
+ */
+export async function orchestrateAgentQueryWithTools({
+  question,
+  history = [],
+  summary,
+  alerts = [],
+  storedAlerts = [],
+  medicines = [],
+  batches = [],
+  movements = [],
+  safetyStatus = null,
+  interactionsForFn = null,
+  analyzeDrugPairFn = null,
+  analyzeSingleMedicineFn = null,
+  searchMedicalWebFn = null,
+  openserpUrl = '',
+  searxngUrl = '',
+  now = new Date(),
+}) {
+  const analysis = analyzeQuestion(question, { history, medicines });
+
+  if (analysis.isAmbiguous && analysis.primaryFacet === 'clarification') {
+    return orchestrateAgentQuery({
+      question,
+      history,
+      summary,
+      alerts,
+      storedAlerts,
+      medicines,
+      batches,
+      movements,
+      safetyStatus,
+      nluAnalysis: analysis,
+      now,
+    });
+  }
+
+  const activeIds = new Set(analysis.activeFacets.map((f) => f.id));
+  if (activeIds.size === 0) activeIds.add(analysis.primaryFacet);
+
+  const needsInteractionsTable =
+    activeIds.has('interaction_check') ||
+    activeIds.has('interaction_explanation') ||
+    activeIds.has('pharmacy_performance') ||
+    activeIds.has('alert_diagnosis');
+  const needsPairDetail = activeIds.has('interaction_check') || activeIds.has('interaction_explanation');
+  const needsSingleDrugInfo = activeIds.has('medical_drug_info') && analysis.effectiveDrugs.length >= 1;
+  const needsExternalWebSearch =
+    activeIds.has('external_web_search') ||
+    (activeIds.has('medical_drug_info') && Boolean(openserpUrl || searxngUrl));
+
+  let interactionData = { available: false, rows: [], pairMatches: [], reason: 'لم يُطلب استعلام تداخلات.' };
+  let externalSafetyResult = null;
+  let singleMedicineResult = null;
+  let externalSearchResult = null;
+
+  if (needsInteractionsTable && typeof interactionsForFn === 'function') {
+    interactionData = await interactionsForFn(analysis);
+  }
+
+  const tasks = [];
+
+  if (needsPairDetail && analysis.effectiveDrugs.length >= 2 && typeof analyzeDrugPairFn === 'function') {
+    const drugAInput = analysis.effectiveDrugs[0].medicine ?? {
+      name: analysis.effectiveDrugs[0].name,
+      scientificName: analysis.effectiveDrugs[0].scientificName,
+    };
+    const drugBInput = analysis.effectiveDrugs[1].medicine ?? {
+      name: analysis.effectiveDrugs[1].name,
+      scientificName: analysis.effectiveDrugs[1].scientificName,
+    };
+    tasks.push(
+      analyzeDrugPairFn(drugAInput, drugBInput, interactionData.rows ?? [])
+        .then((res) => {
+          externalSafetyResult = res;
+        })
+        .catch(() => {
+          externalSafetyResult = null;
+        }),
+    );
+  }
+
+  if (needsSingleDrugInfo && typeof analyzeSingleMedicineFn === 'function') {
+    const first = analysis.effectiveDrugs[0];
+    const medInput = first.medicine ?? {
+      name: first.name,
+      scientificName: first.scientificName,
+    };
+    tasks.push(
+      analyzeSingleMedicineFn(medInput)
+        .then((res) => {
+          singleMedicineResult = res;
+        })
+        .catch(() => {
+          singleMedicineResult = null;
+        }),
+    );
+  }
+
+  if (needsExternalWebSearch && typeof searchMedicalWebFn === 'function') {
+    const queries = buildGeneralSearchQueries(question, analysis.effectiveDrugs, analysis);
+    tasks.push(
+      searchMedicalWebFn(queries)
+        .then((res) => {
+          externalSearchResult = res;
+        })
+        .catch((err) => {
+          externalSearchResult = {
+            ok: false,
+            configured: Boolean(openserpUrl || searxngUrl),
+            engineUsed: null,
+            enginesAttempted: [],
+            status: 'unreachable',
+            unavailableReason: err?.message || 'تعذر الاتصال بمحرك البحث الخارجي',
+            results: [],
+          };
+        }),
+    );
+  }
+
+  if (tasks.length > 0) {
+    await Promise.all(tasks);
+  }
+
+  return orchestrateAgentQuery({
+    question,
+    history,
+    summary,
+    alerts,
+    storedAlerts,
+    medicines,
+    batches,
+    movements,
+    interactionData,
+    externalSafetyResult,
+    singleMedicineResult,
+    externalSearchResult,
+    safetyStatus,
+    nluAnalysis: analysis,
+    now,
+  });
 }

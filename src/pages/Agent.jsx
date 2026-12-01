@@ -1,9 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import { api } from '../api.js';
 import { useApp } from '../context.jsx';
 import { formatDate, formatDrugDisplay } from '../labels.js';
 import LiveAgentsMonitor from '../components/LiveAgentsMonitor.jsx';
 import SafetyResearchPanel from '../components/SafetyResearchPanel.jsx';
+import SmartBarcodePanel from '../components/SmartBarcodePanel.jsx';
+import AnimatedNumber from '../components/AnimatedNumber.jsx';
+import ProgressiveAnswer from '../components/ProgressiveAnswer.jsx';
 
 const AGENT_GROUPS = [
   {
@@ -45,6 +49,9 @@ const FACET_LABELS = {
   interaction_check: 'فحص التداخلات',
   interaction: 'فحص التداخلات',
   interaction_explanation: 'تفسير آلية التداخل',
+  medical_drug_info: 'معلومات وسلامة الدواء',
+  safety: 'معلومات وسلامة الدواء',
+  external_web_search: 'بحث مرجعي ومصادر',
   alert_diagnosis: 'تشخيص التنبيهات',
   pharmacy_performance: 'أداء الصيدلية',
   report: 'التقرير التحليلي',
@@ -59,6 +66,8 @@ const FACET_LABELS = {
 
 const FACT_TYPE_LABELS = {
   interaction: 'تداخل دوائي',
+  safety_warning: 'تحذير سريري',
+  external_search: 'بحث خارجي',
   out_of_stock: 'نفاد مخزون',
   low_stock: 'نقص مخزون',
   expired_batch: 'دفعة منتهية',
@@ -96,6 +105,9 @@ const FACT_KEY_LABELS = {
   outbound: 'الصادر',
   alerts: 'التنبيهات',
   highSeverityAlerts: 'تنبيهات حرجة',
+  engine: 'محرك البحث',
+  sourcesCount: 'عدد المصادر',
+  officialCount: 'المصادر المعتمدة',
 };
 
 function expiryStatusBadge(bucket, days) {
@@ -118,10 +130,21 @@ function isQaRun(run) {
 export default function Agent() {
   const { session, me } = useApp();
   const token = session?.access_token;
+  const [searchParams] = useSearchParams();
+  const urlTab = searchParams.get('tab');
+  const urlBarcodeCode = searchParams.get('code') ?? '';
 
-  const [activeTab, setActiveTab] = useState('overview');
+  const [activeTab, setActiveTab] = useState(() =>
+    ['overview', 'safety', 'fefo', 'barcode', 'chat'].includes(urlTab) ? urlTab : 'overview',
+  );
   const [liveState, setLiveState] = useState(null);
   const [safetyState, setSafetyState] = useState(null);
+
+  useEffect(() => {
+    if (['overview', 'safety', 'fefo', 'barcode', 'chat'].includes(urlTab)) {
+      setActiveTab(urlTab);
+    }
+  }, [urlTab]);
 
   // محادثة الوكلاء الثلاثة
   const [question, setQuestion] = useState('');
@@ -206,7 +229,9 @@ export default function Agent() {
           resolvedDrugs: response.resolvedContext?.drugs ?? [],
           resolvedFromHistory: Boolean(response.resolvedContext?.resolvedFromHistory),
           externalSafetyResult: response.externalSafetyResult ?? null,
+          webSearchMeta: response.webSearchMeta ?? null,
           disclaimer: response.disclaimer ?? null,
+          isFresh: true,
           at: response.generatedAt || new Date().toISOString(),
         },
       ]);
@@ -261,6 +286,7 @@ export default function Agent() {
     { id: 'overview', label: 'المراقبة الحية للوكلاء', badge: liveState?.streamStatus === 'connected' ? 'مباشر' : null },
     { id: 'safety', label: 'سلامة الأدوية والتداخلات', badge: safetyHeadlineCount > 0 ? safetyHeadlineCount : null },
     { id: 'fefo', label: 'جدول الصرف (FEFO)', badge: fefoQueue.length > 0 ? fefoQueue.length : null },
+    { id: 'barcode', label: 'الماسح الذكي للباركود', badge: null },
     { id: 'chat', label: 'محادثة الوكلاء الثلاثة', badge: messages.length > 0 ? messages.length : null },
   ];
 
@@ -286,7 +312,14 @@ export default function Agent() {
         <div className="agents-summary-grid" aria-label="ملخص الوكلاء الثلاثة">
           <article className="agent-summary-card">
             <div className="agent-live-head">
-              <strong>1. وكيل المخزون وFEFO</strong>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+                <span className="agent-icon-badge" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M21 16V8a2 2 0 0 0-1-1.73l-7-4a2 2 0 0 0-2 0l-7 4A2 2 0 0 0 3 8v8a2 2 0 0 0 1 1.73l7 4a2 2 0 0 0 2 0l7-4A2 2 0 0 0 21 16z" />
+                  </svg>
+                </span>
+                <strong>1. وكيل المخزون وFEFO</strong>
+              </span>
               <span className={invAgent?.highSeverityAlerts > 0 ? 'badge badge-danger' : 'badge'}>
                 {liveState?.activeAgent === 'inventory_agent'
                   ? 'يفحص الآن'
@@ -296,12 +329,21 @@ export default function Agent() {
               </span>
             </div>
             <div className="agent-summary-metrics">
-              <span>الأصناف: <strong>{invAgent?.medicinesScanned ?? '—'}</strong></span>
-              <span>الدفعات: <strong>{invAgent?.batchesScanned ?? '—'}</strong></span>
-              <span>جاهز FEFO: <strong>{invAgent?.fefoReadyMedicines ?? fefoQueue.length}</strong></span>
+              <span>
+                الأصناف:{' '}
+                <strong>{invAgent?.medicinesScanned != null ? <AnimatedNumber value={invAgent.medicinesScanned} /> : '—'}</strong>
+              </span>
+              <span>
+                الدفعات:{' '}
+                <strong>{invAgent?.batchesScanned != null ? <AnimatedNumber value={invAgent.batchesScanned} /> : '—'}</strong>
+              </span>
+              <span>
+                جاهز FEFO:{' '}
+                <strong><AnimatedNumber value={invAgent?.fefoReadyMedicines ?? fefoQueue.length} /></strong>
+              </span>
             </div>
             <div className="agent-summary-footer">
-              <span className="muted small">حرجة: {invAgent?.highSeverityAlerts ?? 0}</span>
+              <span className="muted small tabular-num">حرجة: {invAgent?.highSeverityAlerts ?? 0}</span>
               <button type="button" className="btn btn-soft btn-sm" onClick={() => setActiveTab('fefo')}>
                 جدول FEFO
               </button>
@@ -310,7 +352,15 @@ export default function Agent() {
 
           <article className="agent-summary-card">
             <div className="agent-live-head">
-              <strong>2. وكيل سلامة الأدوية</strong>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+                <span className="agent-icon-badge" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z" />
+                    <path d="m9 12 2 2 4-4" />
+                  </svg>
+                </span>
+                <strong>2. وكيل سلامة الأدوية</strong>
+              </span>
               <span
                 className={
                   documentedTotal > 0
@@ -328,12 +378,12 @@ export default function Agent() {
               </span>
             </div>
             <div className="agent-summary-metrics">
-              <span>تداخل موثق (رسمي): <strong>{pairCounts.documented_interaction ?? 0}</strong></span>
-              <span>محلي بالمخزون: <strong>{safetyConflicts.length}</strong></span>
+              <span>تداخل موثق (رسمي): <strong><AnimatedNumber value={pairCounts.documented_interaction ?? 0} /></strong></span>
+              <span>محلي بالمخزون: <strong><AnimatedNumber value={safetyConflicts.length} /></strong></span>
               <span>البحث الإضافي: <strong>{searchEngineStatusText}</strong></span>
             </div>
             <div className="agent-summary-footer">
-              <span className="muted small">
+              <span className="muted small tabular-num">
                 تحذيرات فردية: {safetyState?.pharmacy?.singleMedicineWarningsCount ?? 0}
               </span>
               <button type="button" className="btn btn-soft btn-sm" onClick={() => setActiveTab('safety')}>
@@ -344,18 +394,39 @@ export default function Agent() {
 
           <article className="agent-summary-card">
             <div className="agent-live-head">
-              <strong>3. وكيل التحليل والتقارير</strong>
+              <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.5rem' }}>
+                <span className="agent-icon-badge" aria-hidden="true">
+                  <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M3 3v18h18" />
+                    <path d="m19 9-5 5-4-4-3 3" />
+                  </svg>
+                </span>
+                <strong>3. وكيل التحليل والتقارير</strong>
+              </span>
               <span className="badge">
                 {liveState?.activeAgent === 'analytics_agent' ? 'يحلل الآن' : 'محدّث'}
               </span>
             </div>
             <div className="agent-summary-metrics">
-              <span>الحركات: <strong>{analyticsAgent?.movementsScanned ?? '—'}</strong></span>
+              <span>
+                الحركات:{' '}
+                <strong>{analyticsAgent?.movementsScanned != null ? <AnimatedNumber value={analyticsAgent.movementsScanned} /> : '—'}</strong>
+              </span>
               <span>الوارد / الصادر: <strong>{analyticsAgent ? `${analyticsAgent.inboundUnits} / ${analyticsAgent.outboundUnits}` : '—'}</strong></span>
-              <span>قيمة البيع: <strong>{analyticsAgent?.sellingValue ?? '—'}</strong></span>
+              <span>
+                قيمة البيع:{' '}
+                <strong>
+                  {analyticsAgent?.sellingValue != null ? (
+                    <AnimatedNumber
+                      value={analyticsAgent.sellingValue}
+                      decimals={(Number(analyticsAgent.sellingValue) || 0) % 1 !== 0 ? 2 : 0}
+                    />
+                  ) : '—'}
+                </strong>
+              </span>
             </div>
             <div className="agent-summary-footer">
-              <span className="muted small">خسارة منتهي: {analyticsAgent?.expiredCostLoss ?? 0}</span>
+              <span className="muted small tabular-num">خسارة منتهي: {analyticsAgent?.expiredCostLoss ?? 0}</span>
               <button
                 type="button"
                 className="btn btn-soft btn-sm"
@@ -587,7 +658,18 @@ export default function Agent() {
         </section>
       </div>
 
-      {/* التبويب 4: محادثة الوكلاء الثلاثة وسجل الأسئلة */}
+      {/* التبويب 4: الماسح الذكي للباركود والتحقق متعدد المصادر */}
+      <div
+        id="panel-barcode"
+        role="tabpanel"
+        aria-labelledby="tab-barcode"
+        hidden={activeTab !== 'barcode'}
+        className="grid"
+      >
+        <SmartBarcodePanel token={token} canRun={canRun} initialCode={urlBarcodeCode} />
+      </div>
+
+      {/* التبويب 5: محادثة الوكلاء الثلاثة وسجل الأسئلة */}
       <div
         id="panel-chat"
         role="tabpanel"
@@ -681,7 +763,7 @@ export default function Agent() {
                           )}
                         </div>
 
-                        <pre className="agent-answer chat-answer-body">{msg.text}</pre>
+                        <ProgressiveAnswer text={msg.text} animate={Boolean(msg.isFresh)} />
 
                         {Array.isArray(msg.tables) && msg.tables.length > 0 && (
                           <div className="grid" style={{ gap: '0.6rem', marginTop: '0.35rem' }}>
@@ -780,14 +862,53 @@ export default function Agent() {
                           </details>
                         )}
 
-                        {Array.isArray(msg.sources) && msg.sources.length > 0 && (
+                        {((Array.isArray(msg.sources) && msg.sources.length > 0) || msg.webSearchMeta) && (
                           <div className="chat-sources-bar" aria-label="مصادر الإجابة">
                             <span className="muted" style={{ fontSize: '0.74rem' }}>المصادر:</span>
-                            {msg.sources.map((src, sIdx) => (
-                              <span key={sIdx} className="badge badge-muted" style={{ fontSize: '0.72rem' }}>
-                                {src.name}
+                            {msg.webSearchMeta && (
+                              <span
+                                className={
+                                  msg.webSearchMeta.ok && msg.webSearchMeta.engineUsed
+                                    ? msg.webSearchMeta.fallbackUsed
+                                      ? 'badge badge-warn'
+                                      : 'badge'
+                                    : 'badge badge-muted'
+                                }
+                                style={{ fontSize: '0.72rem' }}
+                              >
+                                {msg.webSearchMeta.ok && msg.webSearchMeta.engineUsed
+                                  ? `${msg.webSearchMeta.fallbackUsed ? 'تحويل تلقائي ← ' : 'بحث: '}${msg.webSearchMeta.engineUsed}${
+                                      msg.webSearchMeta.durationMs != null ? ` (${msg.webSearchMeta.durationMs}ms)` : ''
+                                    }`
+                                  : msg.webSearchMeta.statusLabel || 'بحث خارجي غير متاح'}
                               </span>
-                            ))}
+                            )}
+                            {(msg.sources ?? []).map((src, sIdx) => {
+                              const safeUrl =
+                                typeof src.url === 'string' && /^https?:\/\//i.test(src.url) ? src.url : null;
+                              const label = `${src.name}${
+                                src.publishedDate && !String(src.name).includes(String(src.publishedDate).slice(0, 10))
+                                  ? ` (${String(src.publishedDate).slice(0, 10)})`
+                                  : ''
+                              }`;
+                              return safeUrl ? (
+                                <a
+                                  key={sIdx}
+                                  href={safeUrl}
+                                  target="_blank"
+                                  rel="noopener noreferrer"
+                                  className="badge badge-muted"
+                                  style={{ fontSize: '0.72rem', textDecoration: 'underline' }}
+                                  title={src.tierLabel || src.title || safeUrl}
+                                >
+                                  {label}
+                                </a>
+                              ) : (
+                                <span key={sIdx} className="badge badge-muted" style={{ fontSize: '0.72rem' }}>
+                                  {label}
+                                </span>
+                              );
+                            })}
                           </div>
                         )}
 
@@ -828,7 +949,10 @@ export default function Agent() {
                   <div className="chat-row chat-row-agent" role="status" aria-live="polite">
                     <div className="chat-bubble chat-bubble-agent chat-typing">
                       <div className="spinner" aria-hidden="true" />
-                      <span className="small">جارٍ تحليل سؤالك وفحص المخزون والمصادر الرسمية…</span>
+                      <span className="small">جارٍ تحليل سؤالك وفحص المخزون والمصادر الرسمية</span>
+                      <span className="thinking-dots" aria-hidden="true">
+                        <span /><span /><span />
+                      </span>
                     </div>
                   </div>
                 )}

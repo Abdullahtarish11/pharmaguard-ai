@@ -15,13 +15,15 @@ import {
 import { analyzeDrugPair, analyzeSingleMedicine } from '../safety/analyzer.js';
 import { severityArabicLabel } from '../safety/severity.js';
 import { getProbedSourcesTelemetry } from '../safety/sources/index.js';
+import { searchMedicalWeb } from '../safety/sources/openserp.js';
+import { lookupDrugByBarcode } from '../safety/barcodeLookup.js';
 import {
   executeSafetyResearchTask,
   getSafetyStatusForPharmacy,
 } from '../safety/worker.js';
 import { inspectSafetyStorageCompatibility } from '../safety/storageCompat.js';
 import { analyzeQuestion, resolveInventoryMedicines } from '../agent/nlu.js';
-import { orchestrateAgentQuery } from '../agent/orchestrator.js';
+import { orchestrateAgentQuery, orchestrateAgentQueryWithTools } from '../agent/orchestrator.js';
 import {
   inventoryColumns,
   shapeMedicine,
@@ -80,7 +82,9 @@ export function detectIntent(text) {
 }
 
 export function agentForIntent(intent) {
-  if (intent === 'interaction' || intent === 'interaction_explanation') return AGENT_META.safety_agent;
+  if (intent === 'interaction' || intent === 'interaction_explanation' || intent === 'safety' || intent === 'medical_drug_info') {
+    return AGENT_META.safety_agent;
+  }
   if (intent === 'shortage' || intent === 'expiry' || intent === 'stock' || intent === 'fefo' || intent === 'batch_comparison') {
     return AGENT_META.inventory_agent;
   }
@@ -701,53 +705,7 @@ router.post(
       medicines: data.medicines,
     });
 
-    const needsSafetyLookup = analysis.activeFacets.some(
-      (f) =>
-        f.id === 'interaction_check' ||
-        f.id === 'interaction_explanation' ||
-        f.id === 'pharmacy_performance' ||
-        f.id === 'alert_diagnosis',
-    );
-    const needsPairDetail = analysis.activeFacets.some(
-      (f) => f.id === 'interaction_check' || f.id === 'interaction_explanation',
-    );
-
-    let interactionData = { available: false, rows: [], pairMatches: [], reason: 'لم يُطلب استعلام تداخلات.' };
-    let externalSafetyResult = null;
-
-    if (needsSafetyLookup) {
-      const effectiveMeds = analysis.effectiveDrugs.map((d) => d.medicine).filter(Boolean);
-      const effectiveSearchQuery = analysis.resolvedFromHistory
-        ? `${question} ${analysis.effectiveDrugs.map((d) => d.scientificName || d.name).join(' ')}`
-        : question;
-
-      interactionData = await interactionsFor(admin, columns, effectiveSearchQuery, effectiveMeds, data.medicines, {
-        pharmacyId: scope.pharmacyId,
-      });
-
-      if (needsPairDetail && analysis.effectiveDrugs.length >= 2) {
-        const drugAInput = analysis.effectiveDrugs[0].medicine ?? {
-          name: analysis.effectiveDrugs[0].name,
-          scientificName: analysis.effectiveDrugs[0].scientificName,
-        };
-        const drugBInput = analysis.effectiveDrugs[1].medicine ?? {
-          name: analysis.effectiveDrugs[1].name,
-          scientificName: analysis.effectiveDrugs[1].scientificName,
-        };
-        try {
-          externalSafetyResult = await analyzeDrugPair(drugAInput, drugBInput, {
-            localInteractions: interactionData.rows ?? [],
-            includeWebSearch: Boolean(env.openserpUrl || env.searxngUrl),
-            openserpUrl: env.openserpUrl,
-            searxngUrl: env.searxngUrl,
-          });
-        } catch {
-          externalSafetyResult = null;
-        }
-      }
-    }
-
-    const orchestrated = orchestrateAgentQuery({
+    const orchestrated = await orchestrateAgentQueryWithTools({
       question,
       history: safeHistory,
       summary,
@@ -756,11 +714,36 @@ router.post(
       medicines: data.medicines,
       batches: data.batches,
       movements: data.movements,
-      interactionData,
-      externalSafetyResult,
       safetyStatus,
-      nluAnalysis: analysis,
+      openserpUrl: env.openserpUrl,
+      searxngUrl: env.searxngUrl,
       now: new Date(),
+      interactionsForFn: async (nluRes) => {
+        const effectiveMeds = nluRes.effectiveDrugs.map((d) => d.medicine).filter(Boolean);
+        const effectiveSearchQuery = nluRes.resolvedFromHistory
+          ? `${question} ${nluRes.effectiveDrugs.map((d) => d.scientificName || d.name).join(' ')}`
+          : question;
+        return interactionsFor(admin, columns, effectiveSearchQuery, effectiveMeds, data.medicines, {
+          pharmacyId: scope.pharmacyId,
+        });
+      },
+      analyzeDrugPairFn: (drugAInput, drugBInput, localRows) =>
+        analyzeDrugPair(drugAInput, drugBInput, {
+          localInteractions: localRows,
+          includeWebSearch: Boolean(env.openserpUrl || env.searxngUrl),
+          openserpUrl: env.openserpUrl,
+          searxngUrl: env.searxngUrl,
+        }),
+      analyzeSingleMedicineFn: (medInput) =>
+        analyzeSingleMedicine(medInput, {
+          openserpUrl: env.openserpUrl,
+          searxngUrl: env.searxngUrl,
+        }),
+      searchMedicalWebFn: (queries) =>
+        searchMedicalWeb(
+          { queries, fetchOriginalPages: true, maxPagesToFetch: 3 },
+          { openserpUrl: env.openserpUrl, searxngUrl: env.searxngUrl },
+        ),
     });
 
     const primaryMedicine = analysis.mentionedMedicines[0] ?? null;
@@ -769,6 +752,7 @@ router.post(
       answer: orchestrated.answer,
       intent: orchestrated.intent,
       primaryFacet: orchestrated.primaryFacet,
+      outputLanguage: orchestrated.outputLanguage || 'ar',
       agent: orchestrated.agent,
       agentsUsed: orchestrated.agentsUsed,
       facts: orchestrated.facts,
@@ -778,9 +762,12 @@ router.post(
       clarificationNeeded: orchestrated.clarificationNeeded,
       resolvedContext: orchestrated.resolvedContext,
       externalSafetyResult: orchestrated.externalSafetyResult,
+      singleMedicineResult: orchestrated.singleMedicineResult ?? null,
+      webSearchMeta: orchestrated.webSearchMeta ?? null,
       medicine: primaryMedicine ? { id: primaryMedicine.id, name: primaryMedicine.name } : null,
       disclaimer:
         orchestrated.externalSafetyResult?.disclaimer ||
+        orchestrated.singleMedicineResult?.disclaimer ||
         'هذه الإجابة مبنية على البيانات المسجّلة والمصادر الطبية الرسمية الموثقة. الوكيل للتحليل والاستشارة فقط ولا ينفذ أي تعديل على المخزون؛ راجع مرجعًا صيدلانيًا معتمدًا للقرارات السريرية.',
       dataErrors: data.errors,
       generatedAt: new Date().toISOString(),
@@ -1032,6 +1019,66 @@ router.post(
       cycleResult,
       safety: getSafetyStatusForPharmacy(scope.pharmacyId),
     });
+  }),
+);
+
+/** الفحص الذكي للباركود متعدد المصادر (قراءة فقط — لا يعدّل المخزون ولا يضيف أدوية تلقائيًا). */
+router.post(
+  '/barcode/lookup',
+  requireUser,
+  requireRole(ROLE.OWNER, ROLE.PHARMACIST, ROLE.INVENTORY),
+  asyncHandler(async (req, res) => {
+    const admin = getAdmin();
+    if (!admin) return httpError(res, 503, 'supabase_not_configured', 'لم تُضف مفاتيح Supabase بعد.');
+
+    const rawCode =
+      typeof req.body?.rawCode === 'string'
+        ? req.body.rawCode.trim()
+        : typeof req.body?.barcode === 'string'
+          ? req.body.barcode.trim()
+          : '';
+
+    if (!isNonEmptyString(rawCode, 3)) {
+      return httpError(res, 400, 'invalid_barcode', 'أدخل أو امسح رمز باركود صالح (3 أحرف أو أرقام على الأقل).');
+    }
+    if (rawCode.length > 350) {
+      return httpError(res, 400, 'barcode_too_long', 'طول رمز الباركود يتجاوز الحد المسموح (350 حرفًا).');
+    }
+
+    const zxingFormat = typeof req.body?.zxingFormat === 'string' ? req.body.zxingFormat.trim().slice(0, 40) : null;
+
+    const columns = await inventoryColumns();
+    const scope = requirePharmacy(columns, 'medicines', req.auth.profile);
+    if (!scope.ok) return httpError(res, scope.status, scope.code, scope.message);
+
+    // قراءة محلية للمقارنة فقط دون أي تعديل على المخزون
+    const [medReads, batchReads] = await Promise.all([
+      fetchAllContextRows(() => scopeToPharmacy(admin.from('medicines').select('*'), columns, 'medicines', req.auth.profile)),
+      fetchAllContextRows(() => scopeToPharmacy(admin.from('inventory_batches').select('*'), columns, 'batches', req.auth.profile)),
+    ]);
+
+    const now = new Date();
+    const localMedicines = medReads.error ? [] : (medReads.data ?? []).map((row) => shapeMedicine(row, columns.medicines));
+    const localBatches = batchReads.error ? [] : (batchReads.data ?? []).map((row) => shapeBatch(row, columns.batches, now));
+
+    const result = await lookupDrugByBarcode(
+      {
+        rawCode,
+        zxingFormat,
+        localMedicines,
+        localBatches,
+      },
+      {
+        openserpUrl: env.openserpUrl,
+        searxngUrl: env.searxngUrl,
+      },
+    );
+
+    if (!result.ok) {
+      return httpError(res, 400, 'invalid_barcode', result.error || 'تعذر قراءة الباركود.');
+    }
+
+    return res.json(result);
   }),
 );
 

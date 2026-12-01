@@ -502,7 +502,7 @@ export default function SafetyResearchPanel({
       </div>
 
       {telemetry?.officialSources?.length > 0 && (
-        <div className="pill-list" style={{ marginBottom: '1rem' }}>
+        <div className="sources-health-grid" role="region" aria-label="حالة المصادر الطبية ومحركات البحث">
           {telemetry.officialSources.map((src) => {
             const st = sourceStatusBadge(src);
             const titleDetails = [
@@ -514,37 +514,56 @@ export default function SafetyResearchPanel({
               .filter(Boolean)
               .join(' | ');
             return (
-              <span key={src.id} className={st.className} title={titleDetails}>
-                {src.name}: {st.label}
-              </span>
+              <div key={src.id} className="source-health-card" title={titleDetails}>
+                <div>
+                  <span className="source-health-name">{src.name}</span>
+                  {(src.successes > 0 || src.failures > 0) && (
+                    <div className="hint tabular-num">
+                      {src.successes ?? 0} ناجح • {src.failures ?? 0} متعثر
+                    </div>
+                  )}
+                </div>
+                <span className={st.className}>{st.label}</span>
+              </div>
             );
           })}
-          <span
-            className={
-              searchEngine.primary?.status === 'connected'
-                ? 'badge'
-                : searchEngine.primary?.status === 'unreachable'
-                  ? 'badge badge-danger'
-                  : 'badge badge-muted'
-            }
-          >
-            OpenSERP: {searchEngine.primary?.configured ? searchEngine.primary.statusLabel : 'غير مُعد (معطّل)'}
-          </span>
-          <span
-            className={
-              searchEngine.fallback?.status === 'connected'
-                ? 'badge'
-                : searchEngine.fallback?.status === 'unreachable'
-                  ? 'badge badge-danger'
-                  : 'badge badge-muted'
-            }
-          >
-            SearXNG: {searchEngine.fallback?.configured ? searchEngine.fallback.statusLabel : 'غير مُعد (معطّل)'}
-          </span>
-          {(telemetry.excludedSources ?? []).map((ex) => (
-            <span key={ex.id} className="badge badge-muted" title={ex.reason}>
-              {ex.name}: مستبعد (غير تجاري/مدفوع)
+          <div className="source-health-card">
+            <span className="source-health-name">OpenSERP</span>
+            <span
+              className={
+                searchEngine.primary?.status === 'connected'
+                  ? 'badge'
+                  : searchEngine.primary?.status === 'unreachable'
+                    ? 'badge badge-danger'
+                    : searchEngine.primary?.status === 'configured_untested'
+                      ? 'badge badge-warn'
+                      : 'badge badge-muted'
+              }
+            >
+              {searchEngine.primary?.configured ? searchEngine.primary.statusLabel : 'غير مُعد (معطّل)'}
             </span>
+          </div>
+          <div className="source-health-card">
+            <span className="source-health-name">SearXNG</span>
+            <span
+              className={
+                searchEngine.fallback?.status === 'connected'
+                  ? 'badge'
+                  : searchEngine.fallback?.status === 'unreachable'
+                    ? 'badge badge-danger'
+                    : searchEngine.fallback?.status === 'configured_untested'
+                      ? 'badge badge-warn'
+                      : 'badge badge-muted'
+              }
+            >
+              {searchEngine.fallback?.configured ? searchEngine.fallback.statusLabel : 'غير مُعد (معطّل)'}
+            </span>
+          </div>
+          {(telemetry.excludedSources ?? []).map((ex) => (
+            <div key={ex.id} className="source-health-card" title={ex.reason}>
+              <span className="source-health-name">{ex.name}</span>
+              <span className="badge badge-muted">مستبعد</span>
+            </div>
           ))}
         </div>
       )}
@@ -691,10 +710,13 @@ export default function SafetyResearchPanel({
         <div className="researching-banner" role="status" aria-live="polite">
           <div className="spinner" aria-hidden="true" />
           <div>
-            <strong className="small" style={{ display: 'block' }}>
-              {inventoryBusy ? 'جارٍ فحص أدوية المخزون عبر المصادر الطبية…' : 'جارٍ الاستقصاء من المراجع الطبية الرسمية…'}
+            <strong className="small" style={{ display: 'inline-flex', alignItems: 'center', gap: '0.45rem' }}>
+              {inventoryBusy ? 'جارٍ فحص أدوية المخزون عبر المصادر الطبية' : 'جارٍ الاستقصاء من المراجع الطبية الرسمية'}
+              <span className="thinking-dots" aria-hidden="true">
+                <span /><span /><span />
+              </span>
             </strong>
-            <span className="muted small">
+            <span className="muted small" style={{ display: 'block' }}>
               يُطابق الاسم مع RxNorm، ثم يتحقق من النشرات الرسمية في openFDA وDailyMed والأبحاث في PubMed.
             </span>
           </div>

@@ -1,8 +1,8 @@
 /**
  * طبقة فهم اللغة الطبيعية (NLU) لوكلاء PharmaGuard AI:
- * - تفهم العربية الفصحى، اللهجات العامية (الخليجية/الشامية/المصرية)، الإنجليزية، الاختصارات والأخطاء الإملائية الشائعة.
- * - تحلّل النوايا المتعددة (Multi-intent / Multi-agent) بدلًا من الاكتفاء بكلمة مفتاحية واحدة.
- * - تستخرج الكيانات الدوائية بالربط الثنائي (عربي ↔ علمي INN ↔ تجاري) مع تسامح إملائي مضبوط.
+ * - تفهم العربية الفصحى، اللهجات العامية (الخليجية واليمنية والشامية والمصرية)، الإنجليزية، الاختصارات والأخطاء الإملائية الشائعة.
+ * - تحلّل النوايا المتعددة (Multi-intent / Multi-agent) بما يشمل: المخزون، سلامة الأدوية، المعلومات الدوائية المفردة، والبحث العام الخارجي.
+ * - تستخرج الكيانات الدوائية بالربط الثنائي (عربي ↔ علمي INN ↔ تجاري) مع معالجة السوابق العربية (للـ، والـ، بالـ) والتسامح الإملائي.
  * - تربط الأسئلة المتتابعة بسياق المحادثة السابقة وتكتشف الغموض الحقيقي لطلب التوضيح.
  * - حتمية ومحلية بالكامل (بدون أي نماذج خارجية مدفوعة أو اختلاق).
  */
@@ -15,6 +15,14 @@ import {
 } from '../safety/bilingual.js';
 
 const ARABIC_TO_INN = listSupportedArabicMappings();
+const NORMALIZED_ARABIC_TO_INN = Object.freeze(
+  Object.entries(ARABIC_TO_INN).reduce((acc, [ar, inn]) => {
+    const k = normalizeArabicText(ar);
+    acc[k] = inn;
+    if (k.startsWith('ال') && k.length > 4) acc[k.slice(2)] = inn;
+    return acc;
+  }, {}),
+);
 
 export function boundedEditDistance(a, b, maxDist = 2) {
   const m = a.length;
@@ -38,53 +46,82 @@ export function boundedEditDistance(a, b, maxDist = 2) {
 }
 
 const DIALECT_PHRASE_MAP = [
-  [/(^|\s)(?:ما سبب|وش سبب|ايش سبب|ليه|ليش|علشان|عشان كذا)(?=\s|$|[؟?!.,،])/g, '$1لماذا سبب '],
-  [/(^|\s)(?:وش|ايش|إيش|شو|شنو|ايه)(?=\s|$|[؟?!.,،])/g, '$1ما '],
-  [/(^|\s)(?:قديش|كام|اكم)(?=\s|$|[؟?!.,،])/g, '$1كم '],
-  [/(^|\s)(?:ازاي|شلون)(?=\s|$|[؟?!.,،])/g, '$1كيف '],
+  // طلبات الشراء والنواقص (مع التمييز عن "أشتي أعرف..." أو "أبغى أسأل...")
   [
-    /(^|\s)(?:ابغى|أبغى|نبغى|ابي|نبي|عاوز|عايز|بدي|نشتري|نشتريها|تشتري|شراء|شرائها|شراؤها|لشراء|مشتريات|نطلب|نطلبها|طلبيه)(?=\s|$|[؟?!.,،])/g,
+    /(^|\s)(?:نشتي نشتري|نشتي نطلب|اشتي اشتري|اشتي اطلب|شتي شراء|ابغي اشتري|ابغي اطلب|نبغي نطلب|محتاجين نطلب|محتاجين شراء)(?=\s|$|[؟?!.,،])/g,
     '$1نحتاج شراء طلب ',
   ],
+  [
+    /(^|\s)(?:نشتري|نشتريها|تشتري|شراء|شرائها|شراؤها|لشراء|مشتريات|نطلب|نطلبها|طلبيه)(?=\s|$|[؟?!.,،])/g,
+    '$1نحتاج شراء طلب ',
+  ],
+  // عبارات الرغبة والاستفهام (يمنية / خليجية / مصرية / شامية)
+  [/(^|\s)(?:اشتي|أشتي|شتي|مشتي|ابغي|أبغي|نبغي|ابي|نبي|عاوز|عايز|بدي)(?=\s|$|[؟?!.,،])/g, '$1اريد '],
+  [/(^|\s)(?:لايش يستخدم|لايش يستعمل|حق ايش|حق أيش|ليش يستخدم|لشو يستخدم|عشان ايش)(?=\s|$|[؟?!.,،])/g, '$1ما استخدامات دواعي استعمال '],
+  [/(^|\s)(?:ما سبب|وش سبب|ايش سبب|ليه|ليش|ليشيه|علشان|عشان كذا)(?=\s|$|[؟?!.,،])/g, '$1لماذا سبب '],
+  [/(^|\s)(?:وش|ايش|إيش|شو|شنو|ايه)(?=\s|$|[؟?!.,،])/g, '$1ما '],
+  [/(^|\s)(?:مابه|ما به|مافيش|ما فيش|مابش)(?=\s|$|[؟?!.,،])/g, '$1هل يوجد '],
+  [/(^|\s)(?:قديش|كام|اكم)(?=\s|$|[؟?!.,،])/g, '$1كم '],
+  [/(^|\s)(?:ازاي|شلون)(?=\s|$|[؟?!.,،])/g, '$1كيف '],
+  [/(^|\s)(?:فين|وين)(?=\s|$|[؟?!.,،])/g, '$1اين '],
   [/(^|\s)(?:نحتاج|تحتاج|يلزم|لازم)(?=\s|$|[؟?!.,،])/g, '$1نحتاج '],
+  // المخزون والصلاحية بالعامية واليمنية
+  [/(^|\s)(?:خلص|خلصت|معدشي|ما عاد شي|ماعدشي|انقطع|مش موجود)(?=\s|$|[؟?!.,،])/g, '$1نفاد نقص '],
+  [/(^|\s)(?:كم عاد باقي|قد ايش باقي|كم متبقي|عاد فيه|هل عاد شي)(?=\s|$|[؟?!.,،])/g, '$1كم رصيد متبقي '],
+  [
+    /(^|\s)(?:قرب تخرب|قريب تخرب|قربت تخرب|بتخرب|تخرب|قرب يخرب|بيخرب|يخرب|خربان|خرب|تالف|عرضه للانتهاء|مهدد بالانتهاء|قرب ينتهي|قربت تنتهي|قارب علي الانتهاء|بتنتهي|ينتهي)(?=\s|$|[؟?!.,،])/g,
+    '$1قرب انتهاء صلاحية منتهي ',
+  ],
   [/(^|\s)(?:وش يصير|ايش يصير|شو بصير|ايش يحصل|ما الذي يحدث|ماذا يحدث)(?=\s|$|[؟?!.,،])/g, '$1ماذا يحدث اثر '],
   [/(^|\s)(?:صرفنا|نصرف|نبيع|مبيعات)(?=\s|$|[؟?!.,،])/g, '$1صرف '],
   [/(^|\s)(?:مقارنه|قارن|الفرق بين|مقابل)(?=\s|$|[؟?!.,،])/g, '$1مقارنة '],
-  [/(^|\s)(?:عرضه للانتهاء|مهدد بالانتهاء|قرب ينتهي|قارب علي الانتهاء|بتنتهي|ينتهي)(?=\s|$|[؟?!.,،])/g, '$1قرب انتهاء صلاحية '],
-  [/(^|\s)(?:تتعارض|يتعارض|يتفاعل|تتفاعل|ينفع اخذ|عادي مع|مع بعض)(?=\s|$|[؟?!.,،])/g, '$1تداخل تعارض '],
+  // التداخل والسلامة والحمل باللهجات
+  [/(^|\s)(?:تتعارض|يتعارض|يتفاعل|تتفاعل|يتضارب|تتضارب|يضارب|يضر مع|ينفع مع|عادي مع|مع بعض)(?=\s|$|[؟?!.,،])/g, '$1تداخل تعارض '],
+  [/(^|\s)(?:عادي للحامل|ينفع للحامل|يضر الحامل|امن للحامل|للحامل|للمرضع|للرضاعه|للاطفال)(?=\s|$|[؟?!.,،])/g, '$1سلامة حمل رضاعة اطفال موانع اعراض جانبيه '],
   [/(^|\s)(?:اداء|كفاءه|مؤشرات|وضع الصيدليه|صحه الصيدليه)(?=\s|$|[؟?!.,،])/g, '$1اداء ملخص تقرير '],
   [/(^|\s)(?:ارتفعت|زادت|زودت|كثره|ارتفاع|زياده)(?=\s|$|[؟?!.,،])/g, '$1ارتفاع زيادة '],
 ];
 
 const GENERAL_NON_DRUG_WORDS = new Set([
-  // عربية
-  'ما', 'ماذا', 'هل', 'كيف', 'لماذا', 'ليش', 'ليه', 'كم', 'اي', 'ايه', 'اين', 'متى', 'من', 'في', 'عن', 'على',
-  'الى', 'مع', 'بين', 'هذا', 'هذه', 'ذلك', 'تلك', 'نفسه', 'نفسها', 'هو', 'هي', 'هم', 'الذي', 'التي', 'التى',
-  'يوجد', 'توجد', 'يحدث', 'يصير', 'يحصل', 'نحتاج', 'شراء', 'طلب', 'اعاده', 'الطلب', 'حد', 'تحت', 'فوق',
-  'دواء', 'ادويه', 'الأدوية', 'الادوية', 'الدواء', 'صنف', 'اصناف', 'الأصناف', 'الصنف', 'مخزون', 'المخزون',
-  'رصيد', 'كميه', 'الكمية', 'كميات', 'دفعه', 'دفعات', 'الدفعات', 'الدفعة', 'صلاحيه', 'الصلاحية', 'انتهاء',
-  'منتهي', 'منتهية', 'قريب', 'قريبا', 'اقرب', 'عرضه', 'اولا', 'اول', 'ترتيب', 'صرف', 'الصرف', 'حركه', 'حركات',
-  'الحركات', 'استلام', 'اتلاف', 'مرتجع', 'ارجاع', 'وارد', 'صادر', 'مبيعات', 'تنبيه', 'تنبيهات', 'التنبيهات',
-  'تحذير', 'تحذيرات', 'ارتفاع', 'زياده', 'سبب', 'السبب', 'اسباب', 'اشرح', 'شرح', 'وضح', 'فسر', 'تفسير',
-  'مقارنه', 'قارن', 'فرق', 'الفرق', 'حاله', 'ملخص', 'تقرير', 'تحليل', 'اداء', 'الصيدليه', 'صيدليه', 'وكيل',
-  'وكلاء', 'تداخل', 'تداخلات', 'التداخل', 'التداخلات', 'تفاعل', 'تفاعلات', 'تعارض', 'سلامه', 'امان', 'امن',
+  // عربية فصحى وعامية (بما فيها اليمنية)
+  'ما', 'ماذا', 'هل', 'كيف', 'لماذا', 'ليش', 'ليه', 'ليشيه', 'كم', 'اي', 'ايه', 'اين', 'فين', 'وين', 'متى',
+  'من', 'في', 'عن', 'على', 'الى', 'مع', 'بين', 'هذا', 'هذه', 'ذلك', 'تلك', 'نفسه', 'نفسها', 'هو', 'هي', 'هم',
+  'الذي', 'التي', 'التى', 'يوجد', 'توجد', 'يحدث', 'يصير', 'يحصل', 'نحتاج', 'شراء', 'طلب', 'اعاده', 'الطلب',
+  'حد', 'تحت', 'فوق', 'دواء', 'ادويه', 'الأدوية', 'الادوية', 'الدواء', 'صنف', 'اصناف', 'الأصناف', 'الصنف',
+  'مخزون', 'المخزون', 'رصيد', 'كميه', 'الكمية', 'كميات', 'دفعه', 'دفعات', 'الدفعات', 'الدفعة', 'صلاحيه', 'الصلاحية',
+  'انتهاء', 'منتهي', 'منتهية', 'قريب', 'قريبا', 'اقرب', 'عرضه', 'اولا', 'اول', 'ترتيب', 'صرف', 'الصرف',
+  'حركه', 'حركات', 'الحركات', 'استلام', 'اتلاف', 'مرتجع', 'ارجاع', 'وارد', 'صادر', 'مبيعات', 'تنبيه', 'تنبيهات',
+  'التنبيهات', 'تحذير', 'تحذيرات', 'ارتفاع', 'زياده', 'سبب', 'السبب', 'اسباب', 'اشرح', 'شرح', 'وضح', 'فسر', 'تفسير',
+  'مقارنه', 'قارن', 'فرق', 'الفرق', 'حاله', 'ملخص', 'تقرير', 'تحليل', 'اداء', 'الصيدليه', 'صيدليه', 'وكيل', 'وكلاء',
+  'تداخل', 'تداخلات', 'التداخل', 'التداخلات', 'تفاعل', 'تفاعلات', 'تعارض', 'يتضارب', 'سلامه', 'امان', 'امن',
   'خطر', 'خطوره', 'درجه', 'شديد', 'متوسط', 'طفيف', 'مؤكد', 'موثق', 'اشتباه', 'مصدر', 'مصادر', 'مراجع',
-  'ممكن', 'اعطني', 'عطني', 'وريني', 'قلي', 'قل', 'ابغى', 'اريد', 'لو', 'اذا', 'كل', 'جميع', 'اكثر', 'اقل',
+  'ممكن', 'اعطني', 'عطني', 'وريني', 'قلي', 'قل', 'ابغى', 'ابغي', 'اريد', 'اشتي', 'أشتي', 'شتي', 'مابه', 'مافيش', 'مابش',
+  'خلص', 'معدشي', 'خرب', 'خربان', 'يخرب', 'لايش', 'حق', 'لو', 'اذا', 'كل', 'جميع', 'اكثر', 'اقل',
   'الاخيره', 'الاخير', 'اليوم', 'شامل', 'سريع', 'مفصل', 'جدول', 'اثر', 'تاثير', 'فائده', 'نتيجه', 'معنى',
   'يعني', 'مفهوم', 'قاعده', 'نظام', 'منصه', 'الوكلاء', 'الثلاثه', 'عندي', 'عندنا', 'بالمخزن', 'متوفر', 'موجود',
   'انواع', 'نوع', 'مستوى', 'مستويات', 'قيمة', 'خسارة', 'خسائر', 'تكلفة', 'بيع', 'ربح', 'وحدة', 'وحدات',
   'غير', 'بدون', 'فقط', 'جدا', 'حالي', 'حاليا', 'بشكل', 'قبل', 'بعد', 'عنها', 'عنه', 'منها', 'منه', 'عليها',
+  'اعرف', 'معرفه', 'معلومات', 'نبذه', 'تفاصيل', 'استخدام', 'استخدامات', 'يستخدم', 'يستعمل', 'دواعي', 'استعمال',
+  'اعراض', 'اثار', 'جانبيه', 'موانع', 'حامل', 'للحامل', 'حمل', 'مرضع', 'رضاعه', 'اطفال', 'كلى', 'كبد',
+  'جرعه', 'جرعات', 'تخزين', 'حفظ', 'تبريد', 'ثلاجه', 'سلسله', 'لقاح', 'لقاحات', 'منظمه', 'الصحه', 'العالميه',
+  'هيئه', 'الغذاء', 'والدواء', 'العليا', 'ارشادات', 'بروتوكول', 'تحديثات', 'احدث', 'علاج', 'سحب', 'ابحث', 'بحث',
+  'عادي', 'ينفع', 'يضر', 'اخذ', 'انجليزي', 'بالانجليزي', 'بالانجليزيه', 'عربي', 'بالعربي', 'عاد', 'باقي', 'متبقي',
   // إنجليزية
   'what', 'which', 'why', 'how', 'when', 'where', 'who', 'is', 'are', 'do', 'does', 'can', 'could', 'would',
   'should', 'the', 'and', 'or', 'with', 'between', 'for', 'from', 'to', 'in', 'of', 'on', 'at', 'by', 'this',
   'that', 'it', 'they', 'them', 'drug', 'drugs', 'medicine', 'medicines', 'medication', 'medications',
   'inventory', 'stock', 'batch', 'batches', 'lot', 'lots', 'compare', 'comparison', 'status', 'expiry',
   'expire', 'expiring', 'expired', 'shortage', 'shortages', 'reorder', 'buy', 'purchase', 'need', 'needs',
-  'alert', 'alerts', 'increase', 'increased', 'spike', 'reason', 'cause', 'why', 'explain', 'explanation',
+  'alert', 'alerts', 'increase', 'increased', 'spike', 'reason', 'cause', 'explain', 'explanation',
   'mechanism', 'interaction', 'interactions', 'conflict', 'safe', 'safety', 'check', 'verify', 'fefo',
   'dispense', 'first', 'happens', 'impact', 'movement', 'movements', 'report', 'summary', 'analytics',
   'performance', 'pharmacy', 'agent', 'agents', 'meaning', 'mean', 'about', 'tell', 'give', 'show', 'list',
   'top', 'most', 'all', 'current', 'recent', 'latest', 'please', 'help',
+  'side', 'effect', 'effects', 'adverse', 'indication', 'indications', 'use', 'uses', 'used',
+  'contraindication', 'contraindications', 'warning', 'warnings', 'pregnancy', 'pregnant', 'lactation',
+  'breastfeeding', 'pediatric', 'renal', 'hepatic', 'dose', 'dosage', 'storage', 'store', 'cold', 'chain',
+  'vaccine', 'vaccines', 'who', 'fda', 'sfda', 'sbdma', 'ema', 'guidelines', 'guideline', 'protocol',
+  'recall', 'recalls', 'update', 'updates', 'search', 'web', 'english', 'arabic', 'only', 'reply', 'answer',
 ]);
 
 const TYPO_LEXICON = [
@@ -92,12 +129,45 @@ const TYPO_LEXICON = [
   'نواقص', 'نقص', 'نفاد', 'شراء', 'طلب', 'دفعه', 'دفعات', 'مقارنه', 'قارن', 'تنبيهات', 'تنبيه',
   'تحذيرات', 'ارتفاع', 'سبب', 'اسباب', 'اشرح', 'شرح', 'ملخص', 'تقرير', 'تحليل', 'اداء', 'صيدليه',
   'حركات', 'حركه', 'مبيعات', 'صرف', 'استلام', 'اتلاف', 'مرتجع', 'مصادر', 'موثق', 'اشتباه',
+  'استخدام', 'استخدامات', 'اعراض', 'جانبيه', 'موانع', 'حامل', 'رضاعه', 'جرعه', 'تخزين', 'ارشادات',
   'interaction', 'interactions', 'shortage', 'expiry', 'expiring', 'batch', 'batches', 'compare',
   'alerts', 'performance', 'summary', 'movements', 'explain', 'stock', 'reorder', 'fefo',
+  'effects', 'warnings', 'contraindications', 'pregnancy', 'dosage', 'storage', 'guidelines',
 ];
 
 function stripArabicAl(word) {
   return word.startsWith('ال') && word.length > 3 ? word.slice(2) : word;
+}
+
+function getArabicStemVariants(rawWord) {
+  const norm = normalizeArabicText(rawWord);
+  if (!norm) return [];
+  const variants = new Set([norm]);
+  if (norm.startsWith('ال') && norm.length > 3) variants.add(norm.slice(2));
+  for (const prefix of ['وال', 'بال', 'كال', 'فال']) {
+    if (norm.startsWith(prefix) && norm.length - prefix.length >= 4) {
+      variants.add(norm.slice(prefix.length));
+    }
+  }
+  if (norm.startsWith('لل') && norm.length - 2 >= 4) {
+    variants.add(norm.slice(2));
+    variants.add(`ال${norm.slice(2)}`);
+  }
+  for (const shortPrefix of ['و', 'ب', 'ل', 'ك', 'ف']) {
+    if (norm.startsWith(shortPrefix) && norm.length - 1 >= 5) {
+      variants.add(norm.slice(1));
+    }
+  }
+  return [...variants];
+}
+
+function lookupArabicInnDirect(word) {
+  const raw = String(word ?? '').trim();
+  if (ARABIC_TO_INN[raw]) return ARABIC_TO_INN[raw];
+  for (const variant of getArabicStemVariants(raw)) {
+    if (NORMALIZED_ARABIC_TO_INN[variant]) return NORMALIZED_ARABIC_TO_INN[variant];
+  }
+  return null;
 }
 
 export function normalizeQuestion(text) {
@@ -139,6 +209,18 @@ function expandTokensWithFuzzyKeywords(tokens) {
     }
   }
   return expanded;
+}
+
+export function detectRequestedOutputLanguage(text) {
+  const raw = String(text ?? '');
+  if (
+    /\b(?:in english only|answer in english|reply in english|respond in english|english only)\b|بالإنجليزي(?:ة)? فقط|بالانجليزي(?:ة)? فقط|اجب بالانجليزيه فقط|أجب بالإنجليزية فقط/i.test(
+      raw,
+    )
+  ) {
+    return 'en';
+  }
+  return 'ar';
 }
 
 const DOMAIN_RULES = [
@@ -204,6 +286,38 @@ const DOMAIN_RULES = [
     tokens: ['تداخل', 'تداخلات', 'تعارض', 'تفاعل', 'تفاعلات', 'interaction', 'interactions', 'conflict'],
   },
   {
+    id: 'medical_drug_info',
+    backCompatIntent: 'safety',
+    agentId: 'safety_agent',
+    phrases: [
+      'دواعي استعمال', 'دواعي الاستخدام', 'استخدامات دواء', 'الاعراض الجانبيه', 'الاثار الجانبيه', 'موانع الاستعمال',
+      'موانع الاستخدام', 'تحذيرات الحمل', 'تحذيرات الرضاعه', 'الجرعه القصوى', 'شروط التخزين', 'طريقه الحفظ',
+      'معلومات عن دواء', 'نبذه عن دواء', 'ما استخدامات', 'حمل رضاعه اطفال', 'side effects', 'adverse effects',
+      'indications', 'contraindications', 'drug information', 'pregnancy warning', 'breastfeeding', 'lactation',
+      'pediatric dose', 'renal dose', 'hepatic dose', 'storage conditions', 'how to store',
+    ],
+    tokens: [
+      'استخدام', 'استخدامات', 'دواعي', 'اعراض', 'اثار', 'جانبيه', 'موانع', 'حامل', 'حمل', 'مرضع', 'رضاعه',
+      'اطفال', 'جرعه', 'تخزين', 'حفظ', 'كلى', 'كبد', 'حساسيه', 'تحسس', 'side', 'effects', 'contraindications',
+      'pregnancy', 'lactation', 'dosage', 'storage', 'warnings', 'سلامه', 'محاذير',
+    ],
+  },
+  {
+    id: 'external_web_search',
+    backCompatIntent: 'general',
+    agentId: 'safety_agent',
+    phrases: [
+      'منظمه الصحه العالميه', 'هيئه الغذاء والدواء', 'الهيئه العليا للادويه', 'سلسله التبريد', 'تخزين اللقاحات',
+      'سحب دواء', 'تحذير رسمي', 'احدث التحديثات', 'ابحث في الويب', 'بحث عام', 'بروتوكول علاج', 'ارشادات سريريه',
+      'world health organization', 'who guidelines', 'fda recall', 'safety alert', 'cold chain', 'clinical guidelines',
+      'search the web', 'latest update', 'antimicrobial stewardship',
+    ],
+    tokens: [
+      'منظمه', 'العالميه', 'هيئه', 'لقاح', 'لقاحات', 'تبريد', 'ثلاجه', 'سحب', 'ارشادات', 'بروتوكول', 'تحديثات',
+      'اخبار', 'تعاميم', 'who', 'guidelines', 'guideline', 'recall', 'excursion', 'protocol', 'sfda', 'sbdma', 'ema',
+    ],
+  },
+  {
     id: 'alert_diagnosis',
     backCompatIntent: 'report',
     agentId: 'analytics_agent',
@@ -238,16 +352,16 @@ const DOMAIN_RULES = [
     backCompatIntent: 'stock',
     agentId: 'inventory_agent',
     phrases: ['كميه المخزون', 'اجمالي الوحدات', 'رصيد الدواء', 'كم باقي', 'متوفر لدينا', 'stock level', 'how much stock'],
-    tokens: ['كميه', 'كميات', 'مخزون', 'رصيد', 'متوفر', 'باقي', 'stock', 'quantity', 'units'],
+    tokens: ['كميه', 'كميات', 'مخزون', 'رصيد', 'متوفر', 'باقي', 'متبقي', 'stock', 'quantity', 'units'],
   },
   {
     id: 'conceptual_help',
     backCompatIntent: 'general',
     agentId: 'analytics_agent',
     phrases: [
-      'ما معنى', 'ما هو', 'ما هي', 'كيف يعمل الوكلاء', 'الفرق بين التداخل الموثق والاشتباه', 'ما هي المصادر الرسميه',
+      'ما معنى', 'ما هو fefo', 'كيف يعمل الوكلاء', 'الفرق بين التداخل الموثق والاشتباه', 'ما هي المصادر الرسميه',
       'ما هي rxnorm', 'ما هو openfda', 'ما هو dailymed', 'ما هو pubmed', 'ما هو openserp', 'ما هو searxng',
-      'what is fefo', 'what does', 'how do the agents work', 'difference between documented and suspected',
+      'what is fefo', 'how do the agents work', 'difference between documented and suspected',
     ],
     tokens: ['معنى', 'مفهوم', 'rxnorm', 'openfda', 'dailymed', 'pubmed', 'openserp', 'searxng', 'cyp3a4', 'cyp2c9', 'الوكلاء'],
   },
@@ -285,7 +399,7 @@ function extractHistoryContext(history = []) {
 /**
  * استخراج الأدوية من المخزون بمطابقة ذكية ثنائية اللغة:
  * - الاسم التجاري أو العلمي المباشر
- * - المعادل العربي <-> العلمي INN (مثل وارفارين <-> Warfarin)
+ * - المعادل العربي <-> العلمي INN (مع معالجة السوابق للـ، والـ، بالـ)
  * - تحمل إملائي مضبوط (Edit distance <= 1/2)
  */
 export function resolveInventoryMedicines(rawQuestion, medicines = []) {
@@ -294,22 +408,28 @@ export function resolveInventoryMedicines(rawQuestion, medicines = []) {
   const normQuestion = normalizeArabicText(rawQuestion);
   const questionTokens = tokenize(normQuestion);
 
-  // استخراج أي مصطلحات علمية مكافئة من القاموس العربي داخل السؤال
   const translatedInns = new Set();
   for (const tok of questionTokens) {
     const clean = stripArabicAl(tok);
     if (clean.length < 3 || GENERAL_NON_DRUG_WORDS.has(clean) || GENERAL_NON_DRUG_WORDS.has(tok)) continue;
-    const minScore = clean.length >= 5 ? 45 : 80;
-    const matched = matchArabicDrugTerms(clean, 3);
-    if (matched.length > 0 && matched[0].score >= minScore) {
-      for (const word of matched[0].inn.toLowerCase().split(/\s+/)) {
-        if (word.length >= 3) translatedInns.add(word);
-      }
-    }
-    const directInn = ARABIC_TO_INN[tok] ?? ARABIC_TO_INN[clean] ?? null;
+
+    const directInn = lookupArabicInnDirect(tok);
     if (directInn) {
       for (const word of directInn.toLowerCase().split(/\s+/)) {
         if (word.length >= 3) translatedInns.add(word);
+      }
+      continue;
+    }
+
+    for (const variant of getArabicStemVariants(tok)) {
+      if (variant.length < 4 || GENERAL_NON_DRUG_WORDS.has(variant)) continue;
+      const minScore = variant.length >= 5 ? 45 : 80;
+      const matched = matchArabicDrugTerms(variant, 2);
+      if (matched.length > 0 && matched[0].score >= minScore) {
+        for (const word of matched[0].inn.toLowerCase().split(/\s+/)) {
+          if (word.length >= 3) translatedInns.add(word);
+        }
+        break;
       }
     }
   }
@@ -336,7 +456,6 @@ export function resolveInventoryMedicines(rawQuestion, medicines = []) {
         continue;
       }
 
-      // مطابقة عبر الاسم العلمي المترجم من العربي
       const candWords = tokenize(normCand).map((w) => stripArabicAl(w)).filter((w) => w.length >= 3);
       for (const cw of candWords) {
         if (translatedInns.has(cw)) {
@@ -348,7 +467,6 @@ export function resolveInventoryMedicines(rawQuestion, medicines = []) {
         }
       }
 
-      // مطابقة إملائية مرنة على الكلمات الطويلة فقط (>= 5 حروف) لتجنب الإيجابيات الكاذبة
       for (const qTok of questionTokens) {
         const cleanQ = stripArabicAl(qTok);
         if (cleanQ.length < 5 || GENERAL_NON_DRUG_WORDS.has(cleanQ)) continue;
@@ -400,34 +518,47 @@ export function extractExternalDrugNames(rawQuestion, matchedMedicines = []) {
     const clean = stripArabicAl(norm);
     if (clean.length < 3) continue;
     if (GENERAL_NON_DRUG_WORDS.has(clean) || GENERAL_NON_DRUG_WORDS.has(norm)) continue;
-    if (covered.has(clean) || covered.has(norm)) continue;
     if (/^\d+$/.test(clean)) continue;
 
-    // 1) اسم عربي في القاموس الطبي
-    const dictHit = ARABIC_TO_INN[tok] ?? ARABIC_TO_INN[norm] ?? ARABIC_TO_INN[clean] ?? null;
+    const variants = getArabicStemVariants(tok);
+    if (variants.some((v) => covered.has(v) || GENERAL_NON_DRUG_WORDS.has(v))) continue;
+
+    const dictHit = lookupArabicInnDirect(tok);
     if (dictHit) {
       const key = dictHit.toLowerCase();
-      if (!seen.has(key)) {
+      if (!covered.has(key) && !seen.has(key)) {
         seen.add(key);
-        found.push({ display: tok, canonicalEn: dictHit });
+        const cleanDisplay = /^[\u0600-\u06FF]+$/.test(tok)
+          ? (getArabicStemVariants(tok).find((v) => NORMALIZED_ARABIC_TO_INN[v]) ?? tok)
+          : tok;
+        found.push({ display: cleanDisplay, canonicalEn: dictHit });
       }
       continue;
     }
 
-    const fuzzyDict = /[\u0600-\u06FF]/.test(clean) && clean.length >= 5 ? matchArabicDrugTerms(clean, 1) : [];
-    if (fuzzyDict.length > 0 && fuzzyDict[0].score >= 45) {
-      const key = fuzzyDict[0].inn.toLowerCase();
-      if (!seen.has(key)) {
-        seen.add(key);
-        found.push({ display: tok, canonicalEn: fuzzyDict[0].inn });
+    if (/[\u0600-\u06FF]/.test(clean) && clean.length >= 5) {
+      let fuzzyHit = null;
+      for (const variant of variants) {
+        if (variant.length < 5 || GENERAL_NON_DRUG_WORDS.has(variant)) continue;
+        const fuzzyDict = matchArabicDrugTerms(variant, 1);
+        if (fuzzyDict.length > 0 && fuzzyDict[0].score >= 60) {
+          fuzzyHit = fuzzyDict[0];
+          break;
+        }
       }
-      continue;
+      if (fuzzyHit) {
+        const key = fuzzyHit.inn.toLowerCase();
+        if (!covered.has(key) && !seen.has(key)) {
+          seen.add(key);
+          found.push({ display: tok, canonicalEn: fuzzyHit.inn });
+        }
+        continue;
+      }
     }
 
-    // 2) اسم لاتيني مرشح ليس كلمة شائعة
     if (/^[a-zA-Z][a-zA-Z0-9-]{2,}$/.test(tok)) {
       const key = tok.toLowerCase();
-      if (!GENERAL_NON_DRUG_WORDS.has(key) && !seen.has(key)) {
+      if (!GENERAL_NON_DRUG_WORDS.has(key) && !covered.has(key) && !seen.has(key)) {
         seen.add(key);
         found.push({ display: tok, canonicalEn: key });
       }
@@ -438,7 +569,7 @@ export function extractExternalDrugNames(rawQuestion, matchedMedicines = []) {
 }
 
 const FOLLOW_UP_PATTERN =
-  /هذا التداخل|هذه الدفعه|هذا الدواء|نفس الدواء|نفس التداخل|نفسه|نفسها|عنه|عنها|منه|منها|لهذا|لهذه|اشرح لي سبب|ما سببه|وش وضعه|ايش وضعه|كم باقي|صلاحيته|تاريخه|طيب و|وماذا عن|\bit\b|\bthat interaction\b|\bthis interaction\b|\bsame drug\b|\bwhy\b/i;
+  /هذا التداخل|هذه الدفعه|هذا الدواء|نفس الدواء|نفس التداخل|نفسه|نفسها|عنه|عنها|منه|منها|لهذا|لهذه|اشرح لي سبب|ما سببه|وش وضعه|ايش وضعه|كم باقي|رصيده|كم رصيده|هل هو موجود|عادي للحامل|للمرضع|اثاره الجانبيه|صلاحيته|تاريخه|طيب و|وماذا عن|\bit\b|\bthat interaction\b|\bthis interaction\b|\bsame drug\b|\bits side effects\b|\bwhy\b/i;
 
 export function analyzeQuestion(question, { history = [], medicines = [] } = {}) {
   const raw = String(question ?? '').trim();
@@ -446,6 +577,7 @@ export function analyzeQuestion(question, { history = [], medicines = [] } = {})
   const rawNorm = normalizeArabicText(raw);
   const tokens = tokenize(normalized);
   const expandedTokens = expandTokensWithFuzzyKeywords(tokens);
+  const requestedOutputLanguage = detectRequestedOutputLanguage(raw);
 
   const hist = extractHistoryContext(history);
   const hasFollowUpCue = FOLLOW_UP_PATTERN.test(rawNorm) || FOLLOW_UP_PATTERN.test(normalized);
@@ -473,18 +605,24 @@ export function analyzeQuestion(question, { history = [], medicines = [] } = {})
     })),
   ];
 
-  const mentionsExplicitInteractionOrExplain =
+  const mentionsExplicitFollowUpTopic =
     expandedTokens.has('تداخل') ||
     expandedTokens.has('تداخلات') ||
     expandedTokens.has('تعارض') ||
     expandedTokens.has('تفاعل') ||
     expandedTokens.has('interaction') ||
     expandedTokens.has('سبب') ||
-    expandedTokens.has('اشرح');
+    expandedTokens.has('اشرح') ||
+    expandedTokens.has('حامل') ||
+    expandedTokens.has('رضاعه') ||
+    expandedTokens.has('اعراض') ||
+    expandedTokens.has('اثار') ||
+    expandedTokens.has('رصيد') ||
+    expandedTokens.has('صلاحيه');
 
   if (
     effectiveDrugs.length === 0 &&
-    (hasFollowUpCue || (mentionsExplicitInteractionOrExplain && hist.lastDrugPair.length > 0))
+    (hasFollowUpCue || (mentionsExplicitFollowUpTopic && (hist.lastDrugPair.length > 0 || hist.lastMedicines.length > 0)))
   ) {
     const inheritedNames = hist.lastDrugPair.length > 0 ? hist.lastDrugPair : hist.lastMedicines;
     if (inheritedNames.length > 0) {
@@ -499,7 +637,7 @@ export function analyzeQuestion(question, { history = [], medicines = [] } = {})
         return {
           id: invMed?.id ?? null,
           name: invMed?.name ?? drugName,
-          scientificName: invMed?.scientificName ?? ARABIC_TO_INN[normalizeArabicText(drugName)] ?? drugName,
+          scientificName: invMed?.scientificName ?? lookupArabicInnDirect(drugName) ?? drugName,
           inInventory: Boolean(invMed),
           medicine: invMed,
         };
@@ -515,6 +653,7 @@ export function analyzeQuestion(question, { history = [], medicines = [] } = {})
     expandedTokens.has('تعارض') ||
     expandedTokens.has('interaction') ||
     hist.lastIntent === 'interaction' ||
+    hist.lastIntent === 'interaction_check' ||
     hist.lastIntent === 'interaction_explanation';
 
   for (const rule of DOMAIN_RULES) {
@@ -540,7 +679,6 @@ export function analyzeQuestion(question, { history = [], medicines = [] } = {})
   }
 
   // تعزيزات سياقية ذكية (Semantic Disambiguation)
-  // أ) "ما الذي يحدث إذا صرفنا الدواء الأقرب انتهاءً أولًا؟" -> FEFO
   if (
     (normalized.includes('صرف') || expandedTokens.has('صرف')) &&
     (normalized.includes('الاقرب') || expandedTokens.has('الاقرب') || normalized.includes('fefo'))
@@ -548,43 +686,55 @@ export function analyzeQuestion(question, { history = [], medicines = [] } = {})
     facetScores.set('fefo_guidance', (facetScores.get('fefo_guidance') ?? 0) + 18);
   }
 
-  // ب) "ما أكثر الأدوية عرضة للانتهاء؟" -> expiry_risk أعلى من general stock
   if (facetScores.has('expiry_risk') && (normalized.includes('اكثر') || normalized.includes('عرضه'))) {
     facetScores.set('expiry_risk', (facetScores.get('expiry_risk') ?? 0) + 12);
   }
 
-  // ج) "لماذا ارتفعت التنبيهات؟" -> alert_diagnosis
   if (facetScores.has('alert_diagnosis')) {
     facetScores.set('alert_diagnosis', (facetScores.get('alert_diagnosis') ?? 0) + 10);
   }
 
-  // د) "اشرح لي سبب هذا التداخل" -> interaction_explanation تتفوق على interaction_check البسيط
   if (facetScores.has('interaction_explanation')) {
     facetScores.set('interaction_explanation', (facetScores.get('interaction_explanation') ?? 0) + 14);
   }
 
-  // هـ) إذا ذكر المستخدم دوائين بدون تحديد نية واضحة ("وارفارين وإيبوبروفين؟" أو "Simvastatin and Clarithromycin") -> فحص تداخل تلقائيًا!
+  // التفريق بين فحص تداخل بين دواءين وبين سؤال معلومة طبية عن دواء واحد
+  if (facetScores.has('medical_drug_info') && effectiveDrugs.length === 1 && !facetScores.has('interaction_check')) {
+    facetScores.set('medical_drug_info', (facetScores.get('medical_drug_info') ?? 0) + 8);
+  }
+  if (facetScores.has('interaction_check') && effectiveDrugs.length >= 2) {
+    facetScores.set('interaction_check', (facetScores.get('interaction_check') ?? 0) + 8);
+  }
+
+  // إذا ذكر المستخدم دوائين بدون نية واضحة: مقارنة دوائية أم تداخل؟
   if (facetScores.size === 0 && effectiveDrugs.length >= 2) {
     facetScores.set('interaction_check', 14);
   }
 
-  // و) إذا ذكر دواءً واحدًا فقط مع سؤال عام ("وش وضع بنادول؟" / "كيف بنادول؟" / "بنادول") أو متابعة لدواء من السجل -> stock_lookup
+  // إذا ذكر دواءً واحدًا فقط مع سؤال عام ("وش وضع بنادول؟" / "هل يوجد باراسيتامول؟"):
   if (facetScores.size === 0 && effectiveDrugs.length === 1) {
-    facetScores.set('stock_lookup', 10);
+    const asksClinical = /استخدام|استعمال|اعراض|اثار|حامل|مرضع|جرعه|موانع|معلومات|effect|use|safe|warning/i.test(
+      normalized,
+    );
+    facetScores.set(asksClinical ? 'medical_drug_info' : 'stock_lookup', 10);
   }
 
-  // ز) إذا سأل سؤال متابعة بدون كلمات نية واضحة لكن هناك نية سابقة + سياق
+  // متابعة من السجل
   if (facetScores.size === 0 && hasFollowUpCue && hist.lastIntent) {
-    if (hist.lastIntent === 'interaction' || hist.lastIntent === 'interaction_explanation') {
+    if (hist.lastIntent === 'interaction' || hist.lastIntent === 'interaction_check' || hist.lastIntent === 'interaction_explanation') {
       facetScores.set('interaction_explanation', 10);
-    } else if (hist.lastIntent === 'shortage') {
+    } else if (hist.lastIntent === 'medical_drug_info' || hist.lastIntent === 'safety') {
+      facetScores.set('medical_drug_info', 10);
+    } else if (hist.lastIntent === 'shortage' || hist.lastIntent === 'purchasing_shortage') {
       facetScores.set('purchasing_shortage', 10);
-    } else if (hist.lastIntent === 'expiry') {
+    } else if (hist.lastIntent === 'expiry' || hist.lastIntent === 'expiry_risk') {
       facetScores.set('expiry_risk', 10);
+    } else if (hist.lastIntent === 'stock' || hist.lastIntent === 'stock_lookup') {
+      facetScores.set('stock_lookup', 10);
     }
   }
 
-  // ح) استفسار مفاهيمي صرف ("ما معنى FEFO؟" / "الفرق بين التداخل الموثق والاشتباه")
+  // استفسار مفاهيمي داخلي ثابت فقط للمفاهيم المعروفة في النظام، بينما الأسئلة المعرفية العامة المفتوحة تتجه للبحث الخارجي
   if (
     (normalized.includes('ما معنى') ||
       normalized.includes('ما هو') ||
@@ -605,6 +755,28 @@ export function analyzeQuestion(question, { history = [], medicines = [] } = {})
     }
   }
 
+  const nonNoiseWords = tokens.filter((t) => {
+    const clean = stripArabicAl(t.toLowerCase());
+    return clean.length >= 2 && !GENERAL_NON_DRUG_WORDS.has(clean) && !GENERAL_NON_DRUG_WORDS.has(t.toLowerCase());
+  });
+
+  // إذا لم يطابق أي قاعدة محلية ولكنه سؤال حقيقي واضح (وليس كلمة عائمة أو إشارة مبهمة مثل "شوفلي إياه") -> بحث عام خارجي
+  const looksLikeOpenQuestion =
+    raw.includes('؟') ||
+    raw.includes('?') ||
+    /^(?:ما |كيف |لماذا |هل |متى |اين |اشرح |ابحث |what |how |why |when |where |explain |search )/i.test(normalized);
+
+  if (
+    facetScores.size === 0 &&
+    effectiveDrugs.length === 0 &&
+    !hasFollowUpCue &&
+    tokens.length >= 4 &&
+    nonNoiseWords.length >= 2 &&
+    looksLikeOpenQuestion
+  ) {
+    facetScores.set('external_web_search', 11);
+  }
+
   const rankedFacets = Array.from(facetScores.entries())
     .map(([id, score]) => ({
       id,
@@ -613,22 +785,16 @@ export function analyzeQuestion(question, { history = [], medicines = [] } = {})
     }))
     .sort((a, b) => b.score - a.score);
 
-  // كشف الغموض الحقيقي: جملة قصيرة جدًا أو مبهمة دون أي هدف أو دواء أو سياق
-  const nonNoiseWords = tokens.filter((t) => {
-    const clean = stripArabicAl(t.toLowerCase());
-    return clean.length >= 2 && !GENERAL_NON_DRUG_WORDS.has(clean) && !GENERAL_NON_DRUG_WORDS.has(t.toLowerCase());
-  });
-
   const isAmbiguous =
     rankedFacets.length === 0 &&
     effectiveDrugs.length === 0 &&
     (tokens.length <= 4 || nonNoiseWords.length === 0 || hasFollowUpCue);
 
-  let primaryFacet = rankedFacets[0]?.id ?? (isAmbiguous ? 'clarification' : 'pharmacy_performance');
+  const primaryFacet = rankedFacets[0]?.id ?? (isAmbiguous ? 'clarification' : 'external_web_search');
   const topScore = rankedFacets[0]?.score ?? 0;
 
-  // استخلاص النوايا الثانوية المهمة عند وجود سؤال مركب (Multi-part / Multi-agent)
-  const activeFacets = rankedFacets.filter((f, idx) => idx === 0 || f.score >= Math.max(8, topScore * 0.55));
+  // استخلاص النوايا الثانوية عند الأسئلة المركبة (Multi-part / Multi-agent)
+  const activeFacets = rankedFacets.filter((f, idx) => idx === 0 || f.score >= Math.max(8, topScore * 0.52));
   const agentSet = new Set();
   for (const f of activeFacets) {
     if (f.rule?.agentId) agentSet.add(f.rule.agentId);
@@ -639,19 +805,17 @@ export function analyzeQuestion(question, { history = [], medicines = [] } = {})
     agentSet.add('analytics_agent');
   }
   if (agentSet.size === 0) {
-    agentSet.add(isAmbiguous ? 'analytics_agent' : 'inventory_agent');
+    agentSet.add(isAmbiguous ? 'analytics_agent' : 'safety_agent');
   }
 
-  // التوافق الخلفي مع أسماء النوايا السبعة التقليدية
   const primaryRule = DOMAIN_RULES.find((r) => r.id === primaryFacet);
   const backCompatIntent = primaryRule?.backCompatIntent ?? 'general';
-
-  // هل السؤال مركب أو عام يستحق تنسيقًا متعدّد الوكلاء؟
   const isMultiAgent = agentSet.size > 1;
 
   return {
     rawQuestion: raw,
     normalizedQuestion: normalized,
+    requestedOutputLanguage,
     primaryFacet,
     backCompatIntent,
     activeFacets: activeFacets.map((f) => ({ id: f.id, score: f.score })),

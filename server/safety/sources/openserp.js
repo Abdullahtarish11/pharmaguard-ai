@@ -15,8 +15,73 @@ import net from 'node:net';
 import { env } from '../../env.js';
 import { OPENSERP_HOSTING_REQUIREMENTS } from '../constants.js';
 
-const REQUEST_TIMEOUT_MS = 8_000;
+const DEFAULT_TIMEOUT_MS = env.searchEngineTimeoutMs || 8_000;
 const MAX_HTML_BYTES = 512 * 1024;
+const WEB_SEARCH_CACHE_TTL_MS = 120_000;
+
+const webSearchCache = new Map();
+const inFlightWebSearches = new Map();
+const liveEngineTelemetry = {
+  openserp: {
+    tested: false,
+    reachable: null,
+    lastCheckedAt: null,
+    lastLatencyMs: null,
+    lastError: null,
+    requests: 0,
+    successes: 0,
+    failures: 0,
+  },
+  searxng: {
+    tested: false,
+    reachable: null,
+    lastCheckedAt: null,
+    lastLatencyMs: null,
+    lastError: null,
+    requests: 0,
+    successes: 0,
+    failures: 0,
+  },
+};
+
+export function clearWebSearchCache() {
+  webSearchCache.clear();
+  inFlightWebSearches.clear();
+}
+
+export function resetSearchEngineTelemetryForTests() {
+  for (const key of ['openserp', 'searxng']) {
+    liveEngineTelemetry[key] = {
+      tested: false,
+      reachable: null,
+      lastCheckedAt: null,
+      lastLatencyMs: null,
+      lastError: null,
+      requests: 0,
+      successes: 0,
+      failures: 0,
+    };
+  }
+}
+
+function recordEngineOutcome(engineKey, { ok, latencyMs = null, error = null }, { isLive = false } = {}) {
+  if (!isLive) return;
+  const entry = liveEngineTelemetry[engineKey];
+  if (!entry) return;
+  entry.tested = true;
+  entry.requests += 1;
+  entry.lastCheckedAt = new Date().toISOString();
+  entry.lastLatencyMs = latencyMs;
+  if (ok) {
+    entry.successes += 1;
+    entry.reachable = true;
+    entry.lastError = null;
+  } else {
+    entry.failures += 1;
+    entry.reachable = false;
+    entry.lastError = error || 'تعذر الاتصال بالمحرك';
+  }
+}
 
 const OFFICIAL_DOMAIN_PATTERNS = [
   /(?:^|\.)fda\.gov$/i,
@@ -177,7 +242,7 @@ function htmlToReadableText(html) {
   };
 }
 
-async function withRetries(fn, { retries = 2, baseDelayMs = 400 } = {}) {
+async function withRetries(fn, { retries = 1, baseDelayMs = 300 } = {}) {
   let lastError = null;
   for (let attempt = 0; attempt <= retries; attempt += 1) {
     try {
@@ -195,7 +260,10 @@ async function withRetries(fn, { retries = 2, baseDelayMs = 400 } = {}) {
 /**
  * يجلب صفحة المصدر الأصلية ويستخرج نصها وتاريخ نشرها (بدل الاكتفاء بمقتطف محرك البحث).
  */
-export async function fetchOriginalSourcePage(url, { fetchImpl = fetch, resolveDns = true } = {}) {
+export async function fetchOriginalSourcePage(
+  url,
+  { fetchImpl = fetch, resolveDns = true, timeoutMs = DEFAULT_TIMEOUT_MS } = {},
+) {
   const check = await validateSafePublicUrl(url, { resolveDns });
   if (!check.safe) {
     return { ok: false, url, error: `رابط محجوب أمنيًا (${check.reason})` };
@@ -210,7 +278,7 @@ export async function fetchOriginalSourcePage(url, { fetchImpl = fetch, resolveD
             'User-Agent': 'PharmaGuardAI-SafetyResearcher/1.0',
           },
           redirect: 'manual',
-          signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+          signal: AbortSignal.timeout(timeoutMs),
         });
         if (!res.ok) {
           throw new Error(`HTTP ${res.status}`);
@@ -227,7 +295,7 @@ export async function fetchOriginalSourcePage(url, { fetchImpl = fetch, resolveD
           fetchedAt: new Date().toISOString(),
         };
       },
-      { retries: 1, baseDelayMs: 300 },
+      { retries: 1, baseDelayMs: 250 },
     );
   } catch (error) {
     return {
@@ -238,7 +306,11 @@ export async function fetchOriginalSourcePage(url, { fetchImpl = fetch, resolveD
   }
 }
 
-async function queryOpenSerp(baseUrl, query, { fetchImpl = fetch, engines = 'google,duckduckgo,bing', limit = 6 } = {}) {
+async function queryOpenSerp(
+  baseUrl,
+  query,
+  { fetchImpl = fetch, engines = 'google,duckduckgo,bing', limit = 6, timeoutMs = DEFAULT_TIMEOUT_MS } = {},
+) {
   const params = `text=${encodeURIComponent(query)}&engines=${encodeURIComponent(engines)}&limit=${limit}`;
   const candidateEndpoints = [`${baseUrl}/mega/search?${params}`, `${baseUrl}/v1/mega/search?${params}`];
   let lastRes = null;
@@ -246,7 +318,7 @@ async function queryOpenSerp(baseUrl, query, { fetchImpl = fetch, engines = 'goo
   for (const endpoint of candidateEndpoints) {
     const res = await fetchImpl(endpoint, {
       headers: { Accept: 'application/json', 'User-Agent': 'PharmaGuardAI/1.0' },
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.timeout(timeoutMs),
     });
     if (res.ok) {
       const data = await res.json();
@@ -256,13 +328,17 @@ async function queryOpenSerp(baseUrl, query, { fetchImpl = fetch, engines = 'goo
           ? data.results
           : Array.isArray(data?.data)
             ? data.data
-            : [];
+            : null;
+      if (!Array.isArray(list)) {
+        throw new Error('OpenSERP returned invalid payload');
+      }
       return list
         .filter((item) => item?.url)
         .map((item) => ({
           title: String(item.title ?? '').trim(),
           url: String(item.url).trim(),
           snippet: String(item.description ?? item.snippet ?? '').trim(),
+          publishedDate: item.date || item.publishedDate || null,
           engine: item.engine ?? 'openserp',
         }));
     }
@@ -275,22 +351,29 @@ async function queryOpenSerp(baseUrl, query, { fetchImpl = fetch, engines = 'goo
   throw new Error(`OpenSERP HTTP ${lastRes?.status ?? 404}`);
 }
 
-async function querySearXNG(baseUrl, query, { fetchImpl = fetch, language = 'all', limit = 6 } = {}) {
+async function querySearXNG(
+  baseUrl,
+  query,
+  { fetchImpl = fetch, language = 'all', limit = 6, timeoutMs = DEFAULT_TIMEOUT_MS } = {},
+) {
   const endpoint = `${baseUrl}/search?q=${encodeURIComponent(query)}&format=json&language=${encodeURIComponent(language)}`;
   const res = await fetchImpl(endpoint, {
     headers: { Accept: 'application/json', 'User-Agent': 'PharmaGuardAI/1.0' },
-    signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+    signal: AbortSignal.timeout(timeoutMs),
   });
   if (!res.ok) throw new Error(`SearXNG HTTP ${res.status}`);
   const data = await res.json();
-  const list = Array.isArray(data?.results) ? data.results : [];
-  return list
+  if (!Array.isArray(data?.results)) {
+    throw new Error('SearXNG returned invalid payload');
+  }
+  return data.results
     .slice(0, limit)
     .filter((item) => item?.url)
     .map((item) => ({
       title: String(item.title ?? '').trim(),
       url: String(item.url).trim(),
       snippet: String(item.content ?? item.snippet ?? '').trim(),
+      publishedDate: item.publishedDate || item.pubdate || null,
       engine: item.engine ?? 'searxng',
     }));
 }
@@ -348,32 +431,101 @@ export function sanitizeEngineError(err, urlsToRedact = []) {
   return cleaned.length > 180 ? `${cleaned.slice(0, 180)}…` : cleaned;
 }
 
-export function getSearchEngineConfigStatus({ openserpUrl = env.openserpUrl, searxngUrl = env.searxngUrl } = {}) {
+function buildEngineDescriptor(name, configured, runtimeEntry = null) {
+  if (!configured) {
+    return {
+      name,
+      configured: false,
+      tested: false,
+      reachable: false,
+      status: 'not_configured',
+      statusLabel: 'غير مُعد',
+      latencyMs: null,
+      lastCheckedAt: null,
+      error: null,
+    };
+  }
+  if (!runtimeEntry?.tested) {
+    return {
+      name,
+      configured: true,
+      tested: false,
+      reachable: null,
+      status: 'configured_untested',
+      statusLabel: 'مُعد (غير مختبر حيًا بعد)',
+      latencyMs: null,
+      lastCheckedAt: null,
+      error: null,
+    };
+  }
+  return {
+    name,
+    configured: true,
+    tested: true,
+    reachable: runtimeEntry.reachable,
+    status: runtimeEntry.reachable ? 'connected' : 'unreachable',
+    statusLabel: runtimeEntry.reachable ? 'متصل ومختبر حيًا' : 'مُعد لكنه غير قابل للوصول',
+    latencyMs: runtimeEntry.lastLatencyMs,
+    lastCheckedAt: runtimeEntry.lastCheckedAt,
+    error: runtimeEntry.lastError,
+  };
+}
+
+export function getSearchEngineConfigStatus({
+  openserpUrl = env.openserpUrl,
+  searxngUrl = env.searxngUrl,
+  includeLiveTelemetry = true,
+} = {}) {
   const cleanPrimary = normalizeEngineUrl(openserpUrl);
   const cleanFallback = normalizeEngineUrl(searxngUrl);
   const configuredPrimary = Boolean(cleanPrimary);
   const configuredFallback = Boolean(cleanFallback);
   const configured = configuredPrimary || configuredFallback;
+
+  const usingDefaultEnv =
+    normalizeEngineUrl(env.openserpUrl) === cleanPrimary &&
+    normalizeEngineUrl(env.searxngUrl) === cleanFallback;
+  const runtimeP = includeLiveTelemetry && usingDefaultEnv ? liveEngineTelemetry.openserp : null;
+  const runtimeF = includeLiveTelemetry && usingDefaultEnv ? liveEngineTelemetry.searxng : null;
+
+  const primary = buildEngineDescriptor('OpenSERP', configuredPrimary, runtimeP);
+  const fallback = buildEngineDescriptor('SearXNG', configuredFallback, runtimeF);
+
+  let status = 'not_configured';
+  let statusLabel = 'غير مُعد';
+  let tested = false;
+
+  if (configured) {
+    const anyConnected = Boolean(primary.reachable || fallback.reachable);
+    const anyTested = Boolean(primary.tested || fallback.tested);
+    tested = anyTested;
+    if (anyConnected) {
+      status = 'connected';
+      statusLabel = primary.reachable ? 'متصل ومختبر حيًا (OpenSERP)' : 'متصل عبر الاحتياطي (SearXNG)';
+    } else if (anyTested) {
+      status = 'unreachable';
+      statusLabel = 'مُعد لكنه غير قابل للوصول';
+    } else {
+      status = 'configured_untested';
+      statusLabel = 'مُعد (غير مختبر حيًا بعد)';
+    }
+  }
+
   return {
     configured,
+    tested,
     mode: configured ? 'official_plus_web_search' : 'official_sources_only',
-    primary: {
-      name: 'OpenSERP',
-      configured: configuredPrimary,
-      status: configuredPrimary ? 'configured' : 'not_configured',
-      statusLabel: configuredPrimary ? 'مُعد (بانتظار الاختبار الحي)' : 'غير مُعد',
-    },
-    fallback: {
-      name: 'SearXNG',
-      configured: configuredFallback,
-      status: configuredFallback ? 'configured' : 'not_configured',
-      statusLabel: configuredFallback ? 'مُعد (بانتظار الاختبار الحي)' : 'غير مُعد',
-    },
-    status: configured ? 'configured' : 'not_configured',
-    statusLabel: configured ? 'مُعد' : 'غير مُعد',
-    note: configured
-      ? 'محرك البحث الشامل مفعّل إلى جانب المصادر الطبية الرسمية.'
-      : 'غير مُعد — يعتمد الوكيل على المصادر الطبية الرسمية المدمجة فقط (RxNorm وopenFDA وDailyMed وPubMed).',
+    primary,
+    fallback,
+    status,
+    statusLabel,
+    note: !configured
+      ? 'غير مُعد — يعتمد الوكيل على المصادر الطبية الرسمية المدمجة فقط (RxNorm وopenFDA وDailyMed وPubMed).'
+      : status === 'connected'
+        ? 'محرك البحث الخارجي متاح ومختبر حيًا إلى جانب المصادر الطبية الرسمية.'
+        : status === 'unreachable'
+          ? 'عنوان محرك البحث مضبوط لكنه غير قابل للوصول حاليًا؛ يُعتمد مؤقتًا على المصادر الطبية الرسمية.'
+          : 'عنوان محرك البحث مضبوط في البيئة ولم يُختبر حيًا بعد (لا يُعد متصلًا حتى نجاح الفحص الفعلي).',
     hostingRequirements: OPENSERP_HOSTING_REQUIREMENTS,
   };
 }
@@ -386,11 +538,13 @@ export async function probeSearchEngines({
   openserpUrl = env.openserpUrl,
   searxngUrl = env.searxngUrl,
   fetchImpl = fetch,
+  timeoutMs = DEFAULT_TIMEOUT_MS,
 } = {}) {
-  const baseStatus = getSearchEngineConfigStatus({ openserpUrl, searxngUrl });
+  const baseStatus = getSearchEngineConfigStatus({ openserpUrl, searxngUrl, includeLiveTelemetry: false });
   const cleanPrimary = normalizeEngineUrl(openserpUrl);
   const cleanFallback = normalizeEngineUrl(searxngUrl);
   const checkedAt = new Date().toISOString();
+  const isLive = fetchImpl === fetch;
 
   if (!baseStatus.configured) {
     return {
@@ -400,10 +554,12 @@ export async function probeSearchEngines({
     };
   }
 
-  const probeOne = async (name, fn) => {
+  const probeOne = async (engineKey, name, fn) => {
     const start = Date.now();
     try {
       const results = await fn();
+      const latencyMs = Date.now() - start;
+      recordEngineOutcome(engineKey, { ok: true, latencyMs }, { isLive });
       return {
         name,
         configured: true,
@@ -411,11 +567,15 @@ export async function probeSearchEngines({
         reachable: true,
         status: 'connected',
         statusLabel: 'متصل ومختبر حيًا',
-        latencyMs: Date.now() - start,
+        latencyMs,
+        lastCheckedAt: checkedAt,
         sampleCount: Array.isArray(results) ? results.length : 0,
         error: null,
       };
     } catch (err) {
+      const latencyMs = Date.now() - start;
+      const sanitized = sanitizeEngineError(err, [cleanPrimary, cleanFallback]);
+      recordEngineOutcome(engineKey, { ok: false, latencyMs, error: sanitized }, { isLive });
       return {
         name,
         configured: true,
@@ -423,19 +583,24 @@ export async function probeSearchEngines({
         reachable: false,
         status: 'unreachable',
         statusLabel: 'مُعد لكنه غير قابل للوصول',
-        latencyMs: Date.now() - start,
+        latencyMs,
+        lastCheckedAt: checkedAt,
         sampleCount: 0,
-        error: sanitizeEngineError(err, [cleanPrimary, cleanFallback]),
+        error: sanitized,
       };
     }
   };
 
   const primary = cleanPrimary
-    ? await probeOne('OpenSERP', () => queryOpenSerp(cleanPrimary, 'aspirin drug label', { fetchImpl, limit: 2 }))
+    ? await probeOne('openserp', 'OpenSERP', () =>
+        queryOpenSerp(cleanPrimary, 'aspirin drug label', { fetchImpl, limit: 2, timeoutMs }),
+      )
     : { ...baseStatus.primary, tested: false, reachable: false };
 
   const fallback = cleanFallback
-    ? await probeOne('SearXNG', () => querySearXNG(cleanFallback, 'aspirin drug label', { fetchImpl, limit: 2 }))
+    ? await probeOne('searxng', 'SearXNG', () =>
+        querySearXNG(cleanFallback, 'aspirin drug label', { fetchImpl, limit: 2, timeoutMs }),
+      )
     : { ...baseStatus.fallback, tested: false, reachable: false };
 
   const anyReachable = Boolean(primary.reachable || fallback.reachable);
@@ -451,21 +616,34 @@ export async function probeSearchEngines({
 }
 
 /**
- * بحث ويب طبي متعدد اللغات (العربية + الإنجليزية) عبر OpenSERP ثم SearXNG،
- * مع استخراج صفحات المصادر الأصلية وترتيب الموثوقية وعدم اعتماد الويب العام تلقائيًا.
+ * بحث ويب طبي/عام متعدد اللغات (العربية + الإنجليزية) عبر OpenSERP (أساسي) ثم SearXNG (احتياطي تلقائي)،
+ * مع قياس زمن الاستجابة، ومنع التكرار، واستخراج صفحات المصادر الأصلية وحجب الروابط الداخلية.
  */
 export async function searchMedicalWeb(
-  { queries = [], fetchOriginalPages = true, maxPagesToFetch = 3 } = {},
+  { queries = [], fetchOriginalPages = true, maxPagesToFetch = 3, language = 'all' } = {},
   {
     openserpUrl = env.openserpUrl,
     searxngUrl = env.searxngUrl,
     fetchImpl = fetch,
     resolveDns = true,
+    timeoutMs = DEFAULT_TIMEOUT_MS,
   } = {},
 ) {
+  const startedAt = Date.now();
   const cleanOpenSerp = normalizeEngineUrl(openserpUrl);
   const cleanSearXNG = normalizeEngineUrl(searxngUrl);
-  const cleanQueries = queries.map((q) => String(q ?? '').trim()).filter(Boolean).slice(0, 4);
+
+  // إزالة التكرار بين العبارات داخل نفس الاستعلام
+  const dedupedQueries = [];
+  const seenQueryKeys = new Set();
+  for (const rawQ of queries) {
+    const q = String(rawQ ?? '').trim();
+    const key = q.toLowerCase();
+    if (!q || seenQueryKeys.has(key)) continue;
+    seenQueryKeys.add(key);
+    dedupedQueries.push(q);
+    if (dedupedQueries.length >= 4) break;
+  }
 
   if (!cleanOpenSerp && !cleanSearXNG) {
     return {
@@ -473,8 +651,14 @@ export async function searchMedicalWeb(
       skipped: true,
       configured: false,
       engineUsed: null,
+      enginesAttempted: [],
+      attempts: [],
+      fallbackUsed: false,
+      primaryFailed: false,
       status: 'not_configured',
       statusLabel: 'غير مُعد',
+      unavailableReason: 'محركا البحث الخارجي (OpenSERP وSearXNG) غير مُعدّين حاليًا في بيئة الخادم.',
+      durationMs: Date.now() - startedAt,
       results: [],
       error: null,
       note: 'محرك البحث الشامل غير مُعد (OPENSERP_URL / SEARXNG_URL غير محددين)؛ يتم الاعتماد على المصادر الطبية الرسمية المدمجة فقط.',
@@ -483,126 +667,243 @@ export async function searchMedicalWeb(
     };
   }
 
-  if (cleanQueries.length === 0) {
+  if (dedupedQueries.length === 0) {
     return {
       ok: false,
       skipped: false,
       configured: true,
       engineUsed: null,
+      enginesAttempted: [],
+      attempts: [],
+      fallbackUsed: false,
+      primaryFailed: false,
       status: 'empty_query',
+      statusLabel: 'استعلام فارغ',
+      durationMs: Date.now() - startedAt,
       results: [],
       error: 'لا توجد عبارات بحث صالحة.',
       retrievedAt: new Date().toISOString(),
     };
   }
 
-  const collected = [];
-  const seenUrls = new Set();
-  const engineErrors = [];
-  let engineUsed = null;
-
-  for (const query of cleanQueries) {
-    let rawResults = null;
-
-    if (cleanOpenSerp) {
-      try {
-        rawResults = await withRetries(() => queryOpenSerp(cleanOpenSerp, query, { fetchImpl }), {
-          retries: 1,
-          baseDelayMs: 350,
-        });
-        engineUsed = 'OpenSERP';
-      } catch (err) {
-        engineErrors.push(`OpenSERP: ${sanitizeEngineError(err, [cleanOpenSerp, cleanSearXNG])}`);
-      }
+  const isLive = fetchImpl === fetch;
+  const cacheKey = `${cleanOpenSerp}|${cleanSearXNG}|${fetchOriginalPages}|${maxPagesToFetch}|${dedupedQueries.join('||').toLowerCase()}`;
+  if (isLive) {
+    const cached = webSearchCache.get(cacheKey);
+    if (cached && Date.now() - cached.at < WEB_SEARCH_CACHE_TTL_MS) {
+      return { ...cached.value, cacheHit: true };
     }
-
-    if (!rawResults && cleanSearXNG) {
-      try {
-        rawResults = await withRetries(() => querySearXNG(cleanSearXNG, query, { fetchImpl }), {
-          retries: 1,
-          baseDelayMs: 350,
-        });
-        engineUsed = 'SearXNG';
-      } catch (err) {
-        engineErrors.push(`SearXNG: ${sanitizeEngineError(err, [cleanOpenSerp, cleanSearXNG])}`);
-      }
-    }
-
-    const candidates = (rawResults ?? []).filter((item) => {
-      const normalizedUrl = String(item?.url ?? '').split('#')[0];
-      if (!normalizedUrl || seenUrls.has(normalizedUrl)) return false;
-      seenUrls.add(normalizedUrl);
-      return true;
-    });
-
-    const safetyChecks = await Promise.all(
-      candidates.map(async (item) => {
-        const normalizedUrl = String(item.url).split('#')[0];
-        const check = await validateSafePublicUrl(normalizedUrl, { resolveDns });
-        return { item, normalizedUrl, check };
-      }),
-    );
-
-    for (const { item, normalizedUrl, check } of safetyChecks) {
-      if (!check.safe) continue;
-      const safeUrl = check.url || normalizedUrl;
-      const reliability = classifySourceReliability(safeUrl);
-      collected.push({
-        ...item,
-        url: safeUrl,
-        query,
-        ...reliability,
-        pageExtracted: false,
-        pageText: null,
-        pageTitle: null,
-        publishedDate: null,
-        nonAuthoritativeNotice: reliability.clinicallyCertified
-          ? null
-          : 'نتيجة بحث ويب عام — لا تُعتمد تلقائيًا كدليل طبي موثق دون مراجعة مصدر رسمي.',
-      });
+    const inflight = inFlightWebSearches.get(cacheKey);
+    if (inflight) {
+      return inflight;
     }
   }
 
-  if (!engineUsed && engineErrors.length > 0) {
-    return {
-      ok: false,
+  const executePromise = (async () => {
+    const collected = [];
+    const seenUrls = new Set();
+    const engineErrors = [];
+    const attempts = [];
+    const enginesAttempted = [];
+    let engineUsed = null;
+    let primaryFailed = false;
+    let fallbackUsed = false;
+
+    for (const query of dedupedQueries) {
+      let rawResults = null;
+
+      if (cleanOpenSerp) {
+        if (!enginesAttempted.includes('OpenSERP')) enginesAttempted.push('OpenSERP');
+        const t0 = Date.now();
+        try {
+          const resList = await withRetries(
+            () => queryOpenSerp(cleanOpenSerp, query, { fetchImpl, timeoutMs }),
+            { retries: 1, baseDelayMs: 300 },
+          );
+          const latencyMs = Date.now() - t0;
+          recordEngineOutcome('openserp', { ok: true, latencyMs }, { isLive });
+          attempts.push({
+            query,
+            engine: 'OpenSERP',
+            ok: true,
+            status: resList.length > 0 ? 'success' : 'empty',
+            resultCount: resList.length,
+            latencyMs,
+            error: null,
+          });
+          if (resList.length > 0 || !cleanSearXNG) {
+            rawResults = resList;
+            engineUsed = engineUsed || 'OpenSERP';
+          }
+        } catch (err) {
+          const latencyMs = Date.now() - t0;
+          const sanitized = sanitizeEngineError(err, [cleanOpenSerp, cleanSearXNG]);
+          primaryFailed = true;
+          recordEngineOutcome('openserp', { ok: false, latencyMs, error: sanitized }, { isLive });
+          engineErrors.push(`OpenSERP: ${sanitized}`);
+          attempts.push({
+            query,
+            engine: 'OpenSERP',
+            ok: false,
+            status: /مهلة|timeout/i.test(sanitized) ? 'timeout' : 'error',
+            resultCount: 0,
+            latencyMs,
+            error: sanitized,
+          });
+        }
+      }
+
+      if ((!rawResults || rawResults.length === 0) && cleanSearXNG) {
+        if (!enginesAttempted.includes('SearXNG')) enginesAttempted.push('SearXNG');
+        const t1 = Date.now();
+        try {
+          const resList = await withRetries(
+            () => querySearXNG(cleanSearXNG, query, { fetchImpl, language, timeoutMs }),
+            { retries: 1, baseDelayMs: 300 },
+          );
+          const latencyMs = Date.now() - t1;
+          recordEngineOutcome('searxng', { ok: true, latencyMs }, { isLive });
+          attempts.push({
+            query,
+            engine: 'SearXNG',
+            ok: true,
+            status: resList.length > 0 ? 'success' : 'empty',
+            resultCount: resList.length,
+            latencyMs,
+            error: null,
+          });
+          rawResults = resList;
+          engineUsed = 'SearXNG';
+          if (cleanOpenSerp) fallbackUsed = true;
+        } catch (err) {
+          const latencyMs = Date.now() - t1;
+          const sanitized = sanitizeEngineError(err, [cleanOpenSerp, cleanSearXNG]);
+          recordEngineOutcome('searxng', { ok: false, latencyMs, error: sanitized }, { isLive });
+          engineErrors.push(`SearXNG: ${sanitized}`);
+          attempts.push({
+            query,
+            engine: 'SearXNG',
+            ok: false,
+            status: /مهلة|timeout/i.test(sanitized) ? 'timeout' : 'error',
+            resultCount: 0,
+            latencyMs,
+            error: sanitized,
+          });
+        }
+      }
+
+      const candidates = (rawResults ?? []).filter((item) => {
+        const normalizedUrl = String(item?.url ?? '').split('#')[0];
+        if (!normalizedUrl || seenUrls.has(normalizedUrl)) return false;
+        seenUrls.add(normalizedUrl);
+        return true;
+      });
+
+      const safetyChecks = await Promise.all(
+        candidates.map(async (item) => {
+          const normalizedUrl = String(item.url).split('#')[0];
+          const check = await validateSafePublicUrl(normalizedUrl, { resolveDns });
+          return { item, normalizedUrl, check };
+        }),
+      );
+
+      for (const { item, normalizedUrl, check } of safetyChecks) {
+        if (!check.safe) continue;
+        const safeUrl = check.url || normalizedUrl;
+        const reliability = classifySourceReliability(safeUrl);
+        collected.push({
+          ...item,
+          url: safeUrl,
+          query,
+          searchEngine: engineUsed,
+          ...reliability,
+          pageExtracted: false,
+          pageText: null,
+          pageTitle: null,
+          publishedDate: item.publishedDate ?? null,
+          nonAuthoritativeNotice: reliability.clinicallyCertified
+            ? null
+            : 'نتيجة بحث ويب عام — لا تُعتمد تلقائيًا كدليل طبي موثق دون مراجعة مصدر رسمي.',
+        });
+      }
+    }
+
+    if (!engineUsed && engineErrors.length > 0) {
+      return {
+        ok: false,
+        configured: true,
+        engineUsed: null,
+        enginesAttempted,
+        attempts,
+        fallbackUsed: false,
+        primaryFailed: Boolean(cleanOpenSerp),
+        status: 'unreachable',
+        statusLabel: 'تعذر الوصول لمحركات البحث الخارجية',
+        unavailableReason: `تعذر الوصول إلى ${enginesAttempted.join(' و')}: ${[...new Set(engineErrors)].join(' | ')}`,
+        durationMs: Date.now() - startedAt,
+        results: [],
+        error: [...new Set(engineErrors)].join(' | '),
+        errors: [...new Set(engineErrors)],
+        retrievedAt: new Date().toISOString(),
+      };
+    }
+
+    // ترتيب حسب درجة الموثوقية ثم طول المقتطف
+    collected.sort((a, b) => b.score - a.score || b.snippet.length - a.snippet.length);
+
+    if (fetchOriginalPages && collected.length > 0) {
+      const topItems = collected.slice(0, maxPagesToFetch);
+      await Promise.allSettled(
+        topItems.map(async (item) => {
+          const page = await fetchOriginalSourcePage(item.url, { fetchImpl, resolveDns, timeoutMs });
+          if (page.ok) {
+            item.pageExtracted = true;
+            item.pageText = page.excerpt;
+            item.pageTitle = page.title || item.title;
+            item.publishedDate = page.publishedDate || item.publishedDate || null;
+            item.fetchedAt = page.fetchedAt;
+          } else {
+            item.pageFetchError = page.error;
+          }
+        }),
+      );
+    }
+
+    const output = {
+      ok: true,
       configured: true,
-      engineUsed: null,
-      status: 'unreachable',
-      results: [],
-      error: [...new Set(engineErrors)].join(' | '),
+      engineUsed,
+      enginesAttempted,
+      attempts,
+      fallbackUsed,
+      primaryFailed,
+      status: engineErrors.length > 0 ? 'degraded' : 'connected',
+      statusLabel:
+        fallbackUsed && primaryFailed
+          ? `متصل عبر المحرك الاحتياطي (${engineUsed})`
+          : engineUsed
+            ? `متصل (${engineUsed})`
+            : 'مكتمل',
+      durationMs: Date.now() - startedAt,
+      results: collected,
+      errors: [...new Set(engineErrors)],
       retrievedAt: new Date().toISOString(),
     };
+
+    if (isLive) {
+      webSearchCache.set(cacheKey, { at: Date.now(), value: output });
+    }
+    return output;
+  })();
+
+  if (isLive) {
+    inFlightWebSearches.set(cacheKey, executePromise);
   }
-
-  // ترتيب حسب درجة الموثوقية ثم طول المقتطف
-  collected.sort((a, b) => b.score - a.score || b.snippet.length - a.snippet.length);
-
-  if (fetchOriginalPages && collected.length > 0) {
-    const topItems = collected.slice(0, maxPagesToFetch);
-    await Promise.allSettled(
-      topItems.map(async (item) => {
-        const page = await fetchOriginalSourcePage(item.url, { fetchImpl, resolveDns });
-        if (page.ok) {
-          item.pageExtracted = true;
-          item.pageText = page.excerpt;
-          item.pageTitle = page.title || item.title;
-          item.publishedDate = page.publishedDate;
-          item.fetchedAt = page.fetchedAt;
-        } else {
-          item.pageFetchError = page.error;
-        }
-      }),
-    );
+  try {
+    return await executePromise;
+  } finally {
+    if (isLive) {
+      inFlightWebSearches.delete(cacheKey);
+    }
   }
-
-  return {
-    ok: true,
-    configured: true,
-    engineUsed,
-    status: engineErrors.length > 0 ? 'degraded' : 'connected',
-    results: collected,
-    errors: engineErrors,
-    retrievedAt: new Date().toISOString(),
-  };
 }
